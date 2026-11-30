@@ -1,5 +1,5 @@
-import { TRIAL_DAYS } from "../lib/pricing";
+import { currentTrialDays } from "../lib/pricing";
 
 export function useTrialDays(): number {
-  return TRIAL_DAYS;
+  return currentTrialDays();
 }
