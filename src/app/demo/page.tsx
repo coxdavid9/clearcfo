@@ -1,3 +1,4 @@
+import DemoViewEvent from "../../components/DemoViewEvent";
 import TrialLine from "../../components/TrialLine";
 import type { Metadata } from "next";
 import Navbar from "../../components/Navbar";
@@ -13,6 +14,8 @@ export const metadata: Metadata = {
 export default function DemoPage() {
   return (
     <main className="min-h-screen bg-slate-50 text-slate-900">
+      {(process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID || process.env.NEXT_PUBLIC_META_PIXEL_ID) &&
+        <DemoViewEvent gaId={process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID} pixelId={process.env.NEXT_PUBLIC_META_PIXEL_ID} />}
       <Navbar loginHref="/login" signupHref="/login?signup=1" />
       <section className="border-b border-blue-200 bg-blue-50 px-5 py-5 sm:px-8">
         <div className="mx-auto max-w-6xl">
