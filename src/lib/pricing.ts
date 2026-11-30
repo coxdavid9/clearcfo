@@ -1,4 +1,9 @@
 export const TRIAL_DAYS = 14;
+export const STANDARD_TRIAL_CARD_REQUIRED = false;
+export function currentTrialDays() { return TRIAL_DAYS; }
+export function getTrialDisclosure() {
+  return `${currentTrialDays()}-day free trial. No card required — nothing is charged when the trial ends.`;
+}
 export const PLANS = {
   core: {
     key: "core",
