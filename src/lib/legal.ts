@@ -18,11 +18,11 @@ export const TERMS_SECTIONS = [
   ],
   [
     "Subscriptions, trial and renewal",
-    "Prices and billing intervals are shown before purchase. A 7-day trial requires a payment method. Unless you cancel before the trial ends, Stripe charges the selected subscription price when the trial ends and automatically at each renewal. Monthly subscriptions renew monthly; annual subscriptions renew annually and are charged for the full year. Applicable taxes are disclosed at checkout. Signing up for an account alone does not start a paid subscription."
+    "Prices and billing intervals are shown before purchase. The standard 14-day free trial requires no payment method and ends automatically without a charge. To continue, choose a paid plan and enter a payment method. If you previously started a trial that required a payment method, the terms shown at that checkout still apply. Paid subscriptions renew automatically unless canceled. Monthly subscriptions renew monthly; annual subscriptions renew annually and are charged for the full year. Applicable taxes are disclosed at checkout. Signing up for an account alone does not start a paid subscription."
   ],
   [
     "Cancellation and refunds",
-    "Cancel through Manage billing in your account before the next renewal or before the trial ends to avoid the next charge. Cancellation stops future renewal; paid access continues through the paid period. Fees already paid are nonrefundable except where required by law. If you cannot access billing management, contact support@theclearcfo.com promptly."
+    "Cancel through Manage billing in your account before the next renewal to avoid the next charge. If you started a trial that required a payment method, cancel before that trial ends to avoid the first charge. Cancellation stops future renewal; paid access continues through the paid period. Fees already paid are nonrefundable except where required by law. If you cannot access billing management, contact support@theclearcfo.com promptly."
   ],
   [
     "Acceptable use",
