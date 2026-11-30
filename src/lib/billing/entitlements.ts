@@ -6,7 +6,7 @@ function config(){const url=process.env.SUPABASE_URL?.replace(/\/$/,""),key=proc
 async function sb(path:string,init:RequestInit={}){const{url,key}=config();return fetch(url+"/rest/v1/"+path,{...init,headers:{apikey:key,Authorization:"Bearer "+key,"Content-Type":"application/json",...(init.headers||{})},cache:"no-store"})}
 export async function getSubscription(userId:string){const r=await sb("subscriptions?user_id=eq."+encodeURIComponent(userId)+"&select=*&limit=1");if(!r.ok)throw new Error("Could not read subscription.");const rows=await r.json() as Subscription[];return rows[0]||null}
 export function hasAccess(s:Subscription|null){
- if(s?.status==="trialing"&&s.promo_code&&!s.stripe_subscription_id&&s.trial_ends_at&&Date.parse(s.trial_ends_at)<=Date.now())return false;
+ if(s?.status==="trialing"&&(s.promo_code||s.trial_card_required===false)&&!s.stripe_subscription_id&&s.trial_ends_at&&Date.parse(s.trial_ends_at)<=Date.now())return false;
  return !!s&&["trialing","active","past_due"].includes(s.status);
 }
 export function isPro(s:Subscription|null){return hasAccess(s)&&s?.plan==="pro"}

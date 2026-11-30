@@ -19,8 +19,8 @@ export async function sendTrialEmail(s:TrialSubscription,day:0|2|5|7){
  const welcome=Number.isFinite(trialDays)&&trialDays>0?`Your ${trialDays}-day ${plan} trial has started.`:`Your ${plan} trial is ready.`;
  const noCard=s.trial_card_required===false;
  const noCharge=`No card was required and nothing will be charged. When your trial ends on ${date}, access pauses unless you choose a plan and add a card.`;
- const ending=`Your ${plan} trial ends on ${date}. Add a card before then to continue at ${amt} — otherwise your briefing pauses. Your data stays put either way.`;
- const final=`Your trial ends today, and no card was charged. Add a card from your Account page whenever you're ready to restart your ${plan} ${interval} plan at ${amt}.`;
+ const ending=`Your ${plan} trial ends on ${date}. Your briefing access pauses when the trial ends. You can subscribe afterward at ${amt}.`;
+ const final=`Your trial ends today, and no card was charged. Open your briefing after the trial ends to subscribe to ${plan} at ${amt} when you're ready.`;
  const text=day===0?`${welcome} ${noCard?noCharge:`You won't be charged until ${date} — cancel anytime before then and you'll pay nothing.`}
 
 Get your first CFO Briefing in a few minutes:
@@ -44,8 +44,8 @@ export async function dispatchTrialEmails(){
   const rows=await r.json() as TrialSubscription[];const now=Date.now();
   for(const s of rows){if(!s.trial_ends_at)continue;const end=new Date(s.trial_ends_at).getTime(),start=s.created_at?Date.parse(s.created_at):end-7*86400000,elapsed=(now-start)/86400000,remaining=(end-now)/86400000;
     try{
-      if(s.promo_code&&!s.stripe_subscription_id&&end<=now){
-        const expired=await sb("subscriptions?user_id=eq."+encodeURIComponent(s.user_id)+"&status=eq.trialing&stripe_subscription_id=is.null&promo_code=eq."+encodeURIComponent(s.promo_code)+"&trial_ends_at=lte."+encodeURIComponent(new Date(now).toISOString()),{method:"PATCH",headers:{Prefer:"return=minimal"},body:JSON.stringify({status:"canceled",updated_at:new Date(now).toISOString()})});
+      if((s.promo_code||s.trial_card_required===false)&&!s.stripe_subscription_id&&end<=now){
+        const expired=await sb("subscriptions?user_id=eq."+encodeURIComponent(s.user_id)+"&status=eq.trialing&stripe_subscription_id=is.null&or=(trial_card_required.eq.false,promo_code.not.is.null)&trial_ends_at=lte."+encodeURIComponent(new Date(now).toISOString()),{method:"PATCH",headers:{Prefer:"return=minimal"},body:JSON.stringify({status:"canceled",updated_at:new Date(now).toISOString()})});
         if(!expired.ok)throw new Error("Could not expire in-app trial.");
         continue;
       }

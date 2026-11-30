@@ -23,7 +23,7 @@ let payload;
 globalThis.fetch=async (_url,init)=>{payload=new URLSearchParams(init.body);return Response.json({id:"mock"});};
 for(const terms of [undefined,{code:"JEFF14",trialDays:14,cardRequired:false},{code:"CARD14",trialDays:14,cardRequired:true}]){
  await stripe.createCheckout("cus_test","u","core","month",terms);
- assert.equal(payload.get("subscription_data[trial_period_days]"),String(terms?.trialDays??30));
+ assert.equal(payload.get("subscription_data[trial_period_days]"),terms ? String(terms.trialDays) : null);
  assert.equal(payload.get("payment_method_collection"),terms?.cardRequired===false?"if_required":null);
  assert.equal(payload.get("subscription_data[trial_settings][end_behavior][missing_payment_method]"),terms?.cardRequired===false?"cancel":null);
  assert.equal(payload.get("metadata[promo_code]"),terms?.code??null);
@@ -100,12 +100,14 @@ let existingRow=null, writtenRow=null, claims=0, completed=0, welcomes=0, cardRe
 const startRoute=await route("src/app/api/billing/promo/start/route.ts",{
  NextResponse:doubles.NextResponse,
  requireBillingUser:async()=>"new-user",
+ TRIAL_DAYS:14,
  validatePromo:async()=>({code:"TEST14",trialDays:14,cardRequired}),
  INVALID_PROMO:promo.INVALID_PROMO,
  hasAccess:entitlements.hasAccess,
  getSubscription:async()=>writtenRow??existingRow,
  claimPromoCode:async()=>{claims++;return claimAllowed;},
  recordPromoRedemption:async()=>{completed++;},
+ insertTrialSubscription:async value=>{if(writtenRow)return false;writtenRow=value;return true;},
  upsertSubscription:async value=>{writtenRow=value;},
  sendTrialEmail:async (_row,day)=>{assert.equal(day,0);welcomes++;if(emailFails)throw new Error("Email unavailable");}
 });
@@ -143,11 +145,20 @@ try { assert.equal((await startRoute.POST(startRequest())).status,200); } finall
 resetStart();
 assert.equal((await startRoute.POST(startRequest({plan:"bad"}))).status,400);assert.equal(claims,0);
 
+resetStart();
+assert.equal((await startRoute.POST(startRequest({code:undefined}))).status,200);
+assert.equal(writtenRow.promo_code,null);
+assert.equal(writtenRow.trial_card_required,false);
+assert.equal(claims,0);
+assert.equal(completed,0);
+assert.equal((await startRoute.POST(startRequest({code:undefined}))).status,409);
+assert.equal(entitlements.hasAccess({...inAppRow,promo_code:null,trial_card_required:false}),false);
+
 const patches=[];
 sent.length=0;
 globalThis.fetch=async (url,init={})=>{
  if(init.method==="PATCH"){patches.push({url,body:JSON.parse(init.body)});return new Response(null,{status:204});}
- if(url.includes("subscriptions?"))return Response.json([inAppRow]);
+ if(url.includes("subscriptions?"))return Response.json([{...inAppRow,promo_code:null,trial_card_required:false}]);
  throw new Error("Expired in-app trials must not resolve email or briefing");
 };
 await email.dispatchTrialEmails();
