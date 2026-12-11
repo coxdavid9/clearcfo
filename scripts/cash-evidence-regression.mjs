@@ -579,3 +579,42 @@ const lossFinding = euroLoss.drivers.find(driver => driver.id === "operating-los
 assert.match(lossFinding.observation, /operating loss of €5\.00/);
 assert.deepEqual(lossFinding.evidence, ["Operating result: -€5.00"]);
 console.log("PASS: Rejected comparisons cannot drive Excel findings or recommendations, and EUR losses use EUR throughout");
+
+for (const [inventoryPeriods, matches] of [
+  [["Jul 2026", "Aug 2026"], false],
+  [["Aug 2026", "Sep 2026"], true],
+]) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", "Aug 2026", "Sep 2026"], ["Revenue", 100, 150], ["COGS", 25, 40],
+  ]), "P&L");
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", ...inventoryPeriods], ["Inventory", 100, 250],
+  ]), "Balance Sheet");
+  const briefing = analyzeWorkbook(workbook);
+  assert.equal(briefing.inventoryMatchesPnl, matches);
+  assert.equal(briefing.inventoryChange, 150);
+  assert.deepEqual(briefing.trendSeries.find(series => series.name === "Inventory").periods, inventoryPeriods);
+}
+
+for (const [expense, reportedOperatingIncome, expectedIncome] of [
+  ["", null, undefined],
+  ["0", null, -10],
+  ["", "-12", -12],
+  ["0", "0", 0],
+]) {
+  const report = structuredClone(pnl);
+  const costs = section("COGS", 160, undefined, "75");
+  costs.Summary.ColData[0].value = "Total Cost of Goods Sold";
+  report.Rows.Row[1] = section("Expenses", expense, undefined, "0");
+  report.Rows.Row.push(costs);
+  if (reportedOperatingIncome !== null) {
+    const operating = section("NetOperatingIncome", reportedOperatingIncome, undefined, "0");
+    operating.Summary.ColData[0].value = "Net Operating Income";
+    report.Rows.Row.push(operating);
+  }
+  const briefing = buildQuickBooksBriefing(report, balance, "Fixture");
+  assert.equal(briefing.operatingIncome, expectedIncome);
+  assert.equal(briefing.drivers.some(driver => driver.id === "operating-loss"), expectedIncome < 0);
+}
+console.log("PASS: Excel inventory questions require aligned sales periods and QuickBooks operating losses require reported evidence");

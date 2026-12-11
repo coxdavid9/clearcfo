@@ -28,6 +28,7 @@ export type BriefingData = {
 
   inventory: number;
   inventoryChange: number;
+  inventoryMatchesPnl?: boolean;
   operatingExpense?: number;
   grossProfit?: number;
   operatingIncome?: number;
@@ -1143,6 +1144,7 @@ export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
     dataAvailability,
     inventory: resolvedInventory.inventory,
     inventoryChange: resolvedInventory.inventoryChange,
+    inventoryMatchesPnl: base.snapshotAvailability?.periodComparison === true && inventoryMatchesPnl,
     trendSeries: inventoryDetailFallback && inventoryDetailSeries
       ? [...base.trendSeries, { name: "Inventory", values: inventoryDetailSeries.values, periods: inventoryDetailSeries.periods }]
       : base.trendSeries,

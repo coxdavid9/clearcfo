@@ -1123,12 +1123,14 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   };
   const expenseGroups = [/^expenses$/, /^operatingexpenses$/];
   const expenseLabels = [/^total operating expenses$/, /^operating expenses$/, /^total expenses$/, /^expenses$/];
-  const expenseRow = findSectionByGroup(pnlRows, expenseGroups) ?? findAnyByLabel(pnlRows, expenseLabels);
+  const expenseRow = pnlRows.find(row => row.type === "Section" && expenseGroups.some(pattern => pattern.test(clean(row.group))))
+    ?? pnlRows.find(row => expenseLabels.some(pattern => pattern.test(clean(row.label))));
   const expenses = expenseRow?.values ?? sumDataRows(pnlRows, [/expense/], pnlPeriods.length);
   const expenseSources = expenseRow ? [expenseRow] : pnlRows.filter(row => row.type === "Data" && /expense/.test(clean(row.label)));
   const hasReportedExpense = (index: number) =>
     expenseSources.length > 0 && expenseSources.every(row => reportedAmount(row.cells[index]) !== null);
-  const reportedNetRows = (Array.isArray(profitAndLoss?.Rows?.Row) ? profitAndLoss.Rows.Row : []).filter((row: any) =>
+  const topLevelRows = Array.isArray(profitAndLoss?.Rows?.Row) ? profitAndLoss.Rows.Row : [];
+  const reportedNetRows = topLevelRows.filter((row: any) =>
     clean((row?.Summary?.ColData ?? row?.ColData)?.[0]?.value) === "net income");
   const reportedNetCells = reportedNetRows.length === 1
     ? reportedNetRows[0].Summary?.ColData ?? reportedNetRows[0].ColData
@@ -1217,7 +1219,13 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const previousCogs = priorGross?.cogs ?? Number.NaN;
   const currentCogsValue = currentGross.cogs ?? Number.NaN;
   const drivers = buildDrivers(revenueChange, marginChange, cashChange, inventoryChange, expenseChange, previousCogs, currentCogsValue, previousExpense, currentExpense, previousCash, currentCash, previousInventory, currentInventory, currentRevenue, previousRevenue, { previous: activePeriods[previous], current: activePeriods[current] }, reportingCurrency);
-  const operatingIncome = currentGross.profit !== null ? currentGross.profit - currentExpense : undefined;
+  const operatingIncomeRows = topLevelRows.filter((row: any) =>
+    /^(net )?operating income$/.test(clean((row?.Summary?.ColData ?? row?.ColData)?.[0]?.value)));
+  const reportedOperatingIncome = alignedPnlPeriod(current) && operatingIncomeRows.length === 1
+    ? reportedAmount((operatingIncomeRows[0].Summary?.ColData ?? operatingIncomeRows[0].ColData)?.[current + 1]?.value)
+    : null;
+  const operatingIncome = reportedOperatingIncome ??
+    (currentGross.profit !== null && hasReportedExpense(current) ? currentGross.profit - currentExpense : undefined);
   const lossDriver = operatingLossDriver(operatingIncome, currentRevenue, reportingCurrency);
   if (lossDriver) drivers.push(lossDriver);
   const classificationReview = buildClassificationReview(pnlRows, currentRevenue, currentCogsValue, currentExpense, money);

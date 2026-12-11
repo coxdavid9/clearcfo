@@ -261,14 +261,16 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
         question: `Gross margin declined ${Math.abs(data.marginChange).toFixed(1)} percentage points. Was the movement driven by pricing, product mix, or direct-cost changes?`,
       });
     }
-    if (comparisonPeriod && Number.isFinite(data.inventoryChange) && data.inventoryChange !== 0) {
+    if (comparisonPeriod && snapshotEvidence.revenueChange !== null &&
+      (data.source !== "upload" || data.inventoryMatchesPnl === true) &&
+      Number.isFinite(data.inventoryChange) && data.inventoryChange !== 0) {
       questions.push({
         category: "Inventory",
         question: `Inventory is ${money(data.inventory)} and moved ${changeDescription(data.inventory, data.inventoryChange)} versus the prior period. Is inventory moving in line with sales, and are any items becoming slow-moving?`,
       });
     }
     return questions.slice(0, 5);
-  }, [data.reportingCurrency, comparisonPeriod, data.revenue, data.revenueChange, data.operatingExpense, data.previousOperatingExpense, data.cash, data.cashChange, data.marginChange, data.inventory, data.inventoryChange, cashQuestion, snapshotEvidence.revenueChange, snapshotEvidence.marginChange]);
+  }, [data.reportingCurrency, comparisonPeriod, data.revenue, data.revenueChange, data.operatingExpense, data.previousOperatingExpense, data.cash, data.cashChange, data.marginChange, data.inventory, data.inventoryChange, data.source, data.inventoryMatchesPnl, cashQuestion, snapshotEvidence.revenueChange, snapshotEvidence.marginChange]);
 
   const deterministicAnalysis = buildDeterministicExecutiveSummary(data);
   const demoTakeaway = "Inventory increased $32,000 (40.0%) versus a $12,000 (10.0%) revenue increase. Cash fell $16,000, from $58,000 to $42,000, while receivables grew by $15,000. These movements do not establish causation.";
