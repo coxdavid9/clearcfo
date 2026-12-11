@@ -1,4 +1,4 @@
-import { reconcileQuickBooksCashFlow, reportDateColumn, reportedAmount, type CashComparison } from "./briefing/cash-evidence";
+import { formatCashEvidence, reconcileQuickBooksCashFlow, reportDateColumn, reportedAmount, type CashComparison } from "./briefing/cash-evidence";
 import type { BriefingData, FinancialDriver, FinancialRatio, DetailDriver, MtdComparison, MtdMetricComparison, KpiBreakdowns } from "./briefing/engine";
 import { operatingLossDriver } from "./briefing/evidence-policy";
 import { currency, formatPoints } from "./briefing/engine";
@@ -310,7 +310,7 @@ function findPnlReconciliationIssue(rows: ReportNode[], periods: string[], reven
   return largest;
 }
 
-function buildDrivers(revenueChange: number, marginChange: number, cashChange: number, inventoryChange: number, expenseChange: number, previousCogs: number, currentCogs: number, previousExpense: number, currentExpense: number, previousCash: number, currentCash: number, previousInventory: number, currentInventory: number, currentRevenue: number, previousRevenue: number): FinancialDriver[] {
+function buildDrivers(revenueChange: number, marginChange: number, cashChange: number, inventoryChange: number, expenseChange: number, previousCogs: number, currentCogs: number, previousExpense: number, currentExpense: number, previousCash: number, currentCash: number, previousInventory: number, currentInventory: number, currentRevenue: number, previousRevenue: number, cashPeriods: { previous: string; current: string }): FinancialDriver[] {
   const drivers: FinancialDriver[] = [];
   // Dollar-materiality floors: a percentage move on a tiny base is noise, not a
   // signal. Each driver below keeps its percentage threshold AND requires the
@@ -320,7 +320,7 @@ function buildDrivers(revenueChange: number, marginChange: number, cashChange: n
     drivers.push({ id: "opex-growth", category: "Operating Expense", title: "Operating expenses are rising faster than revenue", observation: `Operating expenses changed ${formatPercent(expenseChange)} while revenue changed ${formatPercent(revenueChange)}.`, evidence: [`Operating expense change: ${formatPercent(expenseChange)}`, `Operating expense dollars: ${Math.round(previousExpense).toLocaleString()} to ${Math.round(currentExpense).toLocaleString()} (${currentExpense - previousExpense >= 0 ? "+" : ""}${Math.round(currentExpense - previousExpense).toLocaleString()})`, `Revenue change: ${formatPercent(revenueChange)}`], direction: "up", severity: expenseChange > 20 ? "High" : "Medium", impact: Math.min(10, Math.max(1, Math.round(Math.abs(expenseChange - (Number.isFinite(revenueChange) ? revenueChange : 0)) / 5))), confidence: 0.9, managementQuestion: "Which expense categories are driving the increase, and which are controllable or temporary?", estimatedImpact: Math.abs(currentExpense - previousExpense) });
   }
   if (Number.isFinite(cashChange) && cashChange < -5 && Math.abs(currentCash - previousCash) >= MIN_DRIVER_DELTA) {
-    drivers.push({ id: "cash-pressure", category: "Cash", title: "Cash is under pressure", observation: `Cash declined ${formatPercent(Math.abs(cashChange))} from the prior period.`, evidence: [`Cash change: ${formatPercent(cashChange)}`], direction: "down", severity: cashChange < -15 ? "High" : "Medium", impact: 5, confidence: 0.94, managementQuestion: "What near-term cash commitments could create additional pressure?", estimatedImpact: Math.abs(currentCash - previousCash) });
+    drivers.push({ id: "cash-pressure", category: "Cash", title: "Cash is under pressure", observation: `Cash declined ${formatPercent(Math.abs(cashChange))} from ${cashPeriods.previous} to ${cashPeriods.current}.`, evidence: [`Cash change: ${formatPercent(cashChange)}`], direction: "down", severity: cashChange < -15 ? "High" : "Medium", impact: 5, confidence: 0.94, managementQuestion: "What near-term cash commitments could create additional pressure?", estimatedImpact: Math.abs(currentCash - previousCash) });
   }
   if (Number.isFinite(inventoryChange) && Number.isFinite(revenueChange) && inventoryChange > revenueChange + 2 && Math.abs(currentInventory - previousInventory) >= MIN_DRIVER_DELTA) {
     drivers.push({ id: "inventory-growth", category: "Inventory", title: "Inventory is outpacing revenue", observation: `Inventory changed ${formatPercent(inventoryChange)}, ahead of revenue at ${formatPercent(revenueChange)}.`, evidence: [`Inventory change: ${formatPercent(inventoryChange)}`, `Revenue change: ${formatPercent(revenueChange)}`], direction: "up", severity: "Medium", impact: 3, confidence: 0.9, managementQuestion: "What is driving the inventory build, and how quickly can it be converted to sales?", estimatedImpact: Math.abs(currentInventory - previousInventory) });
@@ -1086,6 +1086,14 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const cogsGroups = [/^cogs$/, /^costofgoodssold$/, /^costofsales$/, /^costofrevenue$/];
   const cogsLabels = [/^total cost of goods sold$/, /^cost of goods sold$/, /^cost of sales$/, /^cost of revenue$/];
   const cogsRow = pickSeriesRow(pnlRows, cogsGroups, cogsLabels);
+  // The calculation picker skips all-zero rows. Keep the raw subtotal for
+  // availability so an explicit zero can be distinguished from a blank.
+  const reportedCogsRow = cogsRow ?? pnlRows.find(row =>
+    row.type === "Section" && cogsGroups.some(pattern => pattern.test(clean(row.group)))
+  ) ?? pnlRows.find(row =>
+    row.type !== "Header" && cogsLabels.some(pattern => pattern.test(clean(row.label)))
+  );
+  const hasReportedCogs = (index: number) => reportedAmount(reportedCogsRow?.cells[index]) !== null;
   const cogs = cogsRow?.values ?? Array.from({ length: pnlPeriods.length }, () => 0);
   const hasReportedRevenue = (index: number) => {
     if (index < 0) return false;
@@ -1173,7 +1181,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const expenseChange = previous >= 0 ? changePercent(currentExpense, previousExpense) : Number.NaN;
   const previousCogs = previous >= 0 ? activeCogs[previous] || 0 : 0;
   const currentCogsValue = activeCogs[current] || 0;
-  const drivers = buildDrivers(revenueChange, marginChange, cashChange, inventoryChange, expenseChange, previousCogs, currentCogsValue, previousExpense, currentExpense, previousCash, currentCash, previousInventory, currentInventory, currentRevenue, previousRevenue);
+  const drivers = buildDrivers(revenueChange, marginChange, cashChange, inventoryChange, expenseChange, previousCogs, currentCogsValue, previousExpense, currentExpense, previousCash, currentCash, previousInventory, currentInventory, currentRevenue, previousRevenue, { previous: activePeriods[previous], current: activePeriods[current] });
   const operatingIncome = currentGrossProfit - currentExpense;
   const lossDriver = operatingLossDriver(operatingIncome, currentRevenue);
   if (lossDriver) drivers.push(lossDriver);
@@ -1265,7 +1273,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const liveCashChange = liveCash - currentCash;
   const liveCashChangePct = currentCash === 0 ? Number.NaN : (liveCashChange / Math.abs(currentCash)) * 100;
   const liveCashNote = hasNewerLiveCashColumn
-    ? "Live: " + currency.format(liveCash) + " · " + formatCashAsOfDate(liveCashLabel, true)
+    ? "Live: " + formatCashEvidence(liveCash, typeof currencyCode === "string" ? currencyCode : undefined) + " · " + formatCashAsOfDate(liveCashLabel, true)
     : undefined;
   const liveCashAsOf = hasNewerLiveCashColumn
     ? formatCashAsOfDate(liveCashLabel, true).replace(/^as of /, "")
@@ -1304,8 +1312,8 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     snapshotAvailability: {
       revenue: hasReportedRevenue(current),
       revenueComparison: hasReportedRevenue(previous),
-      grossMargin: hasReportedRevenue(current) && currentRevenue !== 0 && (!cogsRow || reportedAmount(cogsRow.cells[current]) !== null),
-      grossMarginComparison: hasReportedRevenue(previous) && previousRevenue !== 0 && (!cogsRow || reportedAmount(cogsRow.cells[previous]) !== null),
+      grossMargin: hasReportedRevenue(current) && currentRevenue !== 0 && hasReportedCogs(current),
+      grossMarginComparison: hasReportedRevenue(previous) && previousRevenue !== 0 && hasReportedCogs(previous),
     },
     operatingIncome,
     operatingExpense: currentExpense,

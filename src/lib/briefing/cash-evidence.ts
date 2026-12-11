@@ -20,6 +20,14 @@ export type VerifiedCashFlow = {
   financingDetails: CashFlowLine[];
 };
 
+export function formatCashEvidence(value: number, code?: string, signed = false): string {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: code && /^[A-Z]{3}$/.test(code) ? code : "USD",
+    signDisplay: signed ? "exceptZero" : "auto",
+  }).format(value);
+}
+
 export function reportedAmount(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value !== "string") return null;

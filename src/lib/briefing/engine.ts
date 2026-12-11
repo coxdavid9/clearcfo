@@ -31,7 +31,7 @@ export type BriefingData = {
   operatingIncome?: number;
   reportedNetIncome?: { current: number | null; previous: number | null };
   reportingCurrency?: string;
-  snapshotAvailability?: { revenue: boolean; revenueComparison: boolean; grossMargin: boolean; grossMarginComparison: boolean };
+  snapshotAvailability?: { periodComparison?: boolean; revenue: boolean; revenueComparison: boolean; grossMargin: boolean; grossMarginComparison: boolean };
   previousOperatingExpense?: number;
   attention: number;
   alerts: string[];
@@ -293,6 +293,17 @@ function excelCashPeriod(cell: unknown): string | null {
   const month = quarter ? Number(quarter[1]) * 3 : numeric ? Number(numeric[1]) :
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(named![1].slice(0, 3).toLowerCase()) + 1;
   return `${year.length === 2 ? "20" + year : year}-${String(month).padStart(2, "0")}`;
+}
+
+export function excelPeriodsInOrder(periods: unknown[]): boolean {
+  if (periods.length < 2) return false;
+  let previous = "";
+  for (const cell of periods) {
+    const period = excelCashPeriod(cell);
+    if (!period || period <= previous) return false;
+    previous = period;
+  }
+  return true;
 }
 
 function excelCashPoints(rows: unknown[][]) {
@@ -642,7 +653,8 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
     const raw = netIncomeRows[0][column];
     return reportedAmount(typeof raw === "string" ? raw.trim().replace(/^(-?\(?)[\$]/, "$1") : raw);
   };
-  const priorColumnIsAligned = hasPreviousPeriod && periodColumns.at(-2) === valueIndex - 1;
+  const priorColumnIsAligned = hasPreviousPeriod && periodColumns.at(-1) === valueIndex &&
+    periodColumns.at(-2) === valueIndex - 1 && excelPeriodsInOrder(periodColumns.map(index => rows[headerIndex][index]));
   const comparisonRevenue = priorColumnIsAligned ? numericCell(revenueRow?.[valueIndex - 1]) : undefined;
   const comparisonGrossProfit = priorColumnIsAligned ? numericCell(grossProfitRow?.[valueIndex - 1]) : undefined;
   const comparisonCogs = priorColumnIsAligned ? numericCell(cogsRow?.[valueIndex - 1]) : undefined;
@@ -708,6 +720,7 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
       ? { current: netIncomeAt(valueIndex), previous: netIncomeAt(priorColumnIsAligned ? valueIndex - 1 : undefined) }
       : undefined,
     snapshotAvailability: {
+      periodComparison: priorColumnIsAligned,
       revenue: suppliedRevenue !== undefined && (labels.length === 0 || periodColumns.at(-1) === valueIndex) && suppliedRevenue === revenue,
       revenueComparison: comparisonRevenue !== undefined && comparisonRevenue === previousRevenue,
       grossMargin: suppliedRevenue !== undefined && suppliedRevenue !== 0 && suppliedGrossProfit === grossProfit,

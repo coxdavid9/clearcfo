@@ -332,3 +332,53 @@ XLSX.utils.book_append_sheet(netWorkbook, XLSX.utils.aoa_to_sheet([
 ]), "P&L");
 assert.deepEqual(analyzeWorkbook(netWorkbook).reportedNetIncome, { current: -23.45, previous: 0 });
 console.log("PASS: Waterfall steps reconcile and the snapshot uses reported net income");
+
+for (const [previous, current, priorAvailable, currentAvailable] of [
+  ["", "", false, false],
+  ["0", "0", true, true],
+  ["", "35", false, true],
+  ["35", "", true, false],
+]) {
+  const cogsPnl = structuredClone(pnl);
+  const cogs = section("COGS", current, undefined, previous);
+  cogs.Summary.ColData[0].value = "Total Cost of Goods Sold";
+  cogsPnl.Rows.Row.splice(1, 0, cogs);
+  const margin = buildQuickBooksBriefing(cogsPnl, balance, "Fixture");
+  assert.equal(margin.snapshotAvailability.grossMargin, currentAvailable, `Current COGS: ${JSON.stringify(current)}`);
+  assert.equal(margin.snapshotAvailability.grossMarginComparison, priorAvailable, `Prior COGS: ${JSON.stringify(previous)}`);
+  if (current === "0") assert.equal(margin.grossMargin, 100);
+}
+
+for (const [prior, current, comparable] of [
+  ["Jul 2026", "Aug 2026", true],
+  ["Aug 2026", "Aug 2026", false],
+  ["August 2026", "2026-08", false],
+  ["Sep 2026", "Aug 2026", false],
+]) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", prior, current], ["Revenue", 100, 200],
+    ["COGS", 55, 80], ["Net Income", 10, 30],
+  ]), "P&L");
+  const result = analyzeWorkbook(workbook);
+  assert.equal(result.snapshotAvailability.periodComparison, comparable, `${prior} → ${current}`);
+  assert.equal(result.snapshotAvailability.revenueComparison, comparable);
+  assert.equal(result.snapshotAvailability.grossMarginComparison, comparable);
+  assert.deepEqual(result.reportedNetIncome, { current: 30, previous: comparable ? 10 : null });
+}
+
+const eurPnl = structuredClone(pnl);
+eurPnl.Header.Currency = "EUR";
+const eurBalance = structuredClone(balance);
+eurBalance.Header.Currency = "EUR";
+eurBalance.Columns.Column.splice(3, 0, column("Sep 2026", "2026-09-01", "2026-09-30"));
+const eurBank = eurBalance.Rows.Row[0].Rows.Row[0];
+eurBank.Summary.ColData[1].value = "5000";
+eurBank.Summary.ColData[2].value = "3000";
+eurBank.Summary.ColData[3] = { value: "4000" };
+const eurBriefing = buildQuickBooksBriefing(eurPnl, eurBalance, "Fixture");
+assert.equal(eurBriefing.liveCash, 4000);
+assert.match(eurBriefing.liveCashNote, /^Live: €4,000\.00 · as of/);
+assert.equal(eurBriefing.drivers.find(driver => driver.id === "cash-pressure")?.observation,
+  "Cash declined 40% from Jul 2026 to Aug 2026.");
+console.log("PASS: Blank and zero COGS, ambiguous Excel periods, live cash currency, and dated cash pressure");

@@ -6,7 +6,8 @@ import OnboardingFlow from "./OnboardingFlow";
 import BusinessSwitcher from "./BusinessSwitcher";
 import PlanSelection from "./PlanSelection";
 import EmergingConstraintsCard from "./EmergingConstraintsCard";
-import BriefingCashFlow, { formatCashEvidence } from "./BriefingCashFlow";
+import BriefingCashFlow from "./BriefingCashFlow";
+import { formatCashEvidence } from "../lib/briefing/cash-evidence";
 import { briefingGuidance } from "../lib/briefing/briefing-priorities";
 import {
   type BriefingData,
@@ -14,6 +15,7 @@ import {
   currency,
   formatPercentValue,
   analyzeWorkbook,
+  excelPeriodsInOrder,
   buildDeterministicExecutiveSummary,
 } from "../lib/briefing/engine";
 import { publicDemoBriefing } from "../lib/briefing/public-demo-data";
@@ -251,7 +253,9 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
   }, [data.revenue, data.revenueChange, data.operatingExpense, data.previousOperatingExpense, data.cash, data.cashChange, data.marginChange, data.inventory, data.inventoryChange, data.periods]);
 
   const reportingPeriod = data.periods.at(-1);
-  const comparisonPeriod = data.periods.at(-2);
+  const comparisonPeriod = data.source === "upload" &&
+    !(data.snapshotAvailability?.periodComparison ?? excelPeriodsInOrder(data.periods))
+    ? undefined : data.periods.at(-2);
   const deterministicAnalysis = buildDeterministicExecutiveSummary(data);
   const demoTakeaway = "Inventory increased $32,000 (40.0%) versus a $12,000 (10.0%) revenue increase. Cash fell $16,000, from $58,000 to $42,000, while receivables grew by $15,000. These movements do not establish causation.";
 
@@ -602,12 +606,17 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
       delta: cashDelta == null ? null : formatCashEvidence(cashDelta, cashComparison?.currency ?? data.reportingCurrency, true),
       period: cashPoint?.period, comparison: cashPrior?.period },
   ] as const;
+  const liveCashNote = data.liveCashAsOf && typeof data.liveCash === "number" && Number.isFinite(data.liveCash)
+    ? `Live: ${formatCashEvidence(data.liveCash, data.reportingCurrency ?? cashComparison?.currency)} · as of ${data.liveCashAsOf}`
+    : data.liveCashNote;
   const mtd = data.mtdComparison;
   const attentionCandidates = useMemo(() => {
     const driverCandidates = data.drivers.map((driver) => ({
       id: driver.id,
       title: driver.title,
-      observation: driver.observation,
+      observation: driver.id === "cash-pressure" && data.source === "quickbooks" && comparisonPeriod && reportingPeriod
+        ? driver.observation.replace("from the prior period.", `from ${comparisonPeriod} to ${reportingPeriod}.`)
+        : driver.observation,
       severity: driver.severity,
       estimatedImpact: driver.estimatedImpact,
       ...briefingGuidance(driver),
@@ -626,7 +635,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
     const severityRank: Record<string, number> = { High: 3, Medium: 2, Watch: 1 };
     return [...driverCandidates, ...ratioCandidates].sort((a, b) =>
       (b.estimatedImpact ?? -1) - (a.estimatedImpact ?? -1) || severityRank[b.severity] - severityRank[a.severity]);
-  }, [data.drivers, data.ratios]);
+  }, [data.drivers, data.ratios, data.source, comparisonPeriod, reportingPeriod]);
   const [showAllAttention, setShowAllAttention] = useState(false);
   const visibleAttention = showAllAttention ? attentionCandidates : attentionCandidates.slice(0, 3);
   const nextSteps = [...new Set(attentionCandidates.map(item => item.action))].slice(0, 3);
@@ -735,7 +744,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
                 </div>
               ))}
             </div>
-            {data.liveCashNote && <p className="mt-3 text-sm text-slate-700">{data.liveCashNote}</p>}
+            {liveCashNote && <p className="mt-3 text-sm text-slate-700">{liveCashNote}</p>}
           </section>
 
           <div className="mt-6 grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">

@@ -1,13 +1,5 @@
-import type { CashComparison, VerifiedCashFlow } from "../lib/briefing/cash-evidence";
+import { formatCashEvidence, type CashComparison, type VerifiedCashFlow } from "../lib/briefing/cash-evidence";
 import { buildWaterfall } from "../lib/briefing/waterfall";
-
-export function formatCashEvidence(value: number, code?: string, signed = false): string {
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: code && /^[A-Z]{3}$/.test(code) ? code : "USD",
-    signDisplay: signed ? "exceptZero" : "auto",
-  }).format(value);
-}
 
 function CashWaterfall({ flow, steps }: { flow: VerifiedCashFlow; steps: NonNullable<ReturnType<typeof buildWaterfall>> }) {
   const min = Math.min(0, ...steps.map(step => step.end));
