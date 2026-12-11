@@ -1,3 +1,4 @@
+import { reportedAmount, type CashComparison, type VerifiedCashFlow } from "./cash-evidence";
 import * as XLSX from "xlsx";
 import { operatingLossDriver } from "./evidence-policy";
 import { detectExpenseSpikeRecovery } from "../../lib/scenario-detection";
@@ -13,7 +14,6 @@ export type BriefingData = {
   cashChange: number;
   previousCash?: number;
   previousInventory?: number;
-  hasCashRow?: boolean;
   hasInventoryRow?: boolean;
   liveCash?: number;
   liveCashChange?: number;
@@ -49,7 +49,9 @@ export type BriefingData = {
   unknowns: string[];
   mtdComparison?: MtdComparison | null;
   ratios?: FinancialRatio[];
-  cashFlow?: CashFlowBridge | null;
+  cashComparison?: CashComparison | null;
+  excelCashEvidenceVersion?: 1;
+  verifiedCashFlow?: VerifiedCashFlow | null;
   kpiBreakdowns?: KpiBreakdowns;
   emergingConstraints?: EmergingConstraint[];
 };
@@ -62,16 +64,6 @@ export type FinancialRatio = {
   value: string;
   interpretation: string;
   health: "strong" | "watch" | "attention";
-};
-
-// Indirect-method operating cash flow bridge: starts from net income and
-// adjusts for working-capital changes. The "other" line is the plug that
-// reconciles the bridge to the reported change in cash.
-export type CashFlowLine = { label: string; value: number };
-export type CashFlowBridge = {
-  lines: CashFlowLine[];
-  operatingCashFlow: number;
-  cashChange: number | null;
 };
 
 export type KpiBreakdownRow = { label: string; current: number; previous: number };
@@ -270,6 +262,64 @@ function normalizeText(value: unknown): string {
 
 function sheetRows(sheet: XLSX.WorkSheet): unknown[][] {
   return XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: null }) as unknown[][];
+}
+
+// Some exports put periods down rows instead of across columns.
+function financialSheetRows(sheet: XLSX.WorkSheet): unknown[][] {
+  const rows = sheetRows(sheet);
+  const header = rows.findIndex(row => /^(month|period|date)$/i.test(normalizeText(row[0])) &&
+    row.slice(1).some(cell => /^(cash|total cash|inventory|net income|total revenue|gross profit)$/i.test(normalizeText(cell))));
+  if (header < 0) return rows;
+  const records = rows.slice(header + 1).filter(row => row[0] instanceof Date ||
+    /^(?:[A-Za-z]{3,9}[ -]\d{2,4}|\d{4}-\d{2}|\d{1,2}\/\d{2,4}|Q[1-4][ -]\d{2,4})$/i.test(normalizeText(row[0])));
+  return rows[header].map((label, index) => [label, ...records.map(row => {
+    const cell = row[index];
+    return index === 0 && cell instanceof Date ? cell.toISOString().slice(0, 7) : cell;
+  })]);
+}
+
+function excelCashPeriod(cell: unknown): string | null {
+  if (cell instanceof Date && Number.isFinite(cell.getTime())) return cell.toISOString().slice(0, 7);
+  const text = normalizeText(cell);
+  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(text)) return text;
+  const quarter = /^q([1-4])[ -]?(\d{2}|\d{4})$/i.exec(text);
+  const numeric = /^(0?[1-9]|1[0-2])\/(\d{2}|\d{4})$/.exec(text);
+  const named = /^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[ -]?(\d{2}|\d{4})$/i.exec(text);
+  const year = quarter?.[2] ?? numeric?.[2] ?? named?.[2];
+  if (!year) return null;
+  const month = quarter ? Number(quarter[1]) * 3 : numeric ? Number(numeric[1]) :
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(named![1].slice(0, 3).toLowerCase()) + 1;
+  return `${year.length === 2 ? "20" + year : year}-${String(month).padStart(2, "0")}`;
+}
+
+function excelCashPoints(rows: unknown[][]) {
+  const candidates = rows.filter(row => /^(?:total )?cash(?: (?:and cash equivalents|balance))?$/i.test(normalizeText(row[0])));
+  if (!candidates.length) return null;
+  const header = rows[findPeriodHeaderIndex(rows)];
+  if (!header || candidates.length !== 1) return [];
+  const [cashRow] = candidates;
+  const points: { period: string; value: number | null }[] = [];
+  let previous = "";
+  for (const [index, cell] of header.slice(1).entries()) {
+    const label = normalizeText(cell);
+    if (/^total$/i.test(label) || (!label && cashRow[index + 1] == null)) continue;
+    const period = excelCashPeriod(cell);
+    if (!period || period <= previous) return [];
+    const raw = cashRow[index + 1];
+    const value = reportedAmount(typeof raw === "string" ? raw.trim().replace(/^(-?\(?)[\$]/, "$1") : raw);
+    points.push({ period: cell instanceof Date ? period : label, value });
+    previous = period;
+  }
+  return points;
+}
+
+function compareExcelCash(points: NonNullable<ReturnType<typeof excelCashPoints>>): CashComparison | null {
+  const closing = points.at(-1);
+  const opening = points.at(-2);
+  return closing && closing.value !== null ? {
+    closing: { period: closing.period, value: closing.value },
+    opening: opening && opening.value !== null ? { period: opening.period, value: opening.value } : null,
+  } : null;
 }
 
 function findSheet(workbook: XLSX.WorkBook, names: string[]): XLSX.WorkSheet | null {
@@ -539,16 +589,15 @@ function buildSustainedTrendDrivers(
   return drivers;
 }
 
-function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookForSeries: XLSX.WorkBook): BriefingData {
+function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookForSeries: XLSX.WorkBook, cashPoints: NonNullable<ReturnType<typeof excelCashPoints>>): BriefingData {
   const headerIndex = findPeriodHeaderIndex(rows);
   const labels = periodLabels(rows, headerIndex);
   const revenueRow = findDataRow(rows, [/^revenue$/i, /total revenue/i, /sales/i]);
   const grossProfitRow = findDataRow(rows, [/gross profit/i]);
   const cogsRow = findDataRow(rows, [/^cogs$/i, /cost of goods sold/i, /cost of sales/i, /cost of revenue/i]);
-  const cashRow = findDataRow(rows, [/^cash$/i, /^total cash/i, /cash and cash equivalents/i]);
   const inventoryRow = findDataRow(rows, [/^inventory$/i, /total inventory/i, /inventory asset/i]);
   const operatingIncomeRow = findDataRow(rows, [/^operating income$/i, /^net operating income$/i, /^operating profit(?: \/ loss)?$/i, /^operating loss$/i]);
-  const expenseRow = findDataRow(rows, [/^operating expenses$/i, /total operating expenses/i, /^total expenses$/i, /^expenses$/i]);
+  const expenseRow = findDataRow(rows, [/^operating expenses$/i, /total operating expenses/i, /^total opex$/i, /^total expenses$/i, /^expenses$/i]);
   const revenueValues = revenueRow ? rowValues(revenueRow, labels.length) : [];
   const cogsValues = cogsRow ? rowValues(cogsRow, labels.length) : [];
   const grossProfitValues = grossProfitRow
@@ -556,7 +605,6 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
     : cogsRow
       ? revenueValues.map((value, index) => value - (cogsValues[index] ?? 0))
       : [];
-  const cashValues = cashRow ? rowValues(cashRow, labels.length) : [];
   const inventoryValues = inventoryRow ? rowValues(inventoryRow, labels.length) : [];
   const expenseValues = expenseRow ? rowValues(expenseRow, labels.length) : [];
   const currentIndex = Math.max(0, labels.length - 1);
@@ -566,8 +614,9 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
   const previousRevenue = hasPreviousPeriod ? revenueValues[previousIndex] ?? 0 : 0;
   const grossProfit = grossProfitValues[currentIndex] ?? 0;
   const previousGrossProfit = hasPreviousPeriod ? grossProfitValues[previousIndex] ?? 0 : 0;
-  const cash = cashValues[currentIndex] ?? valueFromRow(cashRow || [], ["Cash"]);
-  const previousCash = hasPreviousPeriod ? cashValues[previousIndex] ?? 0 : 0;
+  const cashComparison = compareExcelCash(cashPoints);
+  const cash = cashComparison?.closing.value ?? Number.NaN;
+  const previousCash = cashComparison?.opening?.value;
   const inventory = inventoryValues[currentIndex] ?? valueFromRow(inventoryRow || [], ["Inventory"]);
   const previousInventory = hasPreviousPeriod ? inventoryValues[previousIndex] ?? 0 : 0;
   const expense = expenseValues[currentIndex] ?? valueFromRow(expenseRow || [], ["Operating Expenses", "Total Operating Expenses", "Expenses"]);
@@ -595,10 +644,10 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
   const margin = revenue !== 0 ? (grossProfit / revenue) * 100 : 0;
   const previousMargin = hasPreviousPeriod && previousRevenue !== 0 ? (previousGrossProfit / previousRevenue) * 100 : Number.NaN;
   const marginChange = Number.isFinite(previousMargin) ? margin - previousMargin : Number.NaN;
-  const cashChange = changePercent(cash, previousCash);
+  const cashChange = previousCash === undefined ? Number.NaN : changePercent(cash, previousCash);
   const inventoryChange = changePercent(inventory, previousInventory);
   const expenseChange = changePercent(expense, previousExpense);
-  const drivers = buildDrivers(revenue, previousRevenue, revenueChange, marginChange, cash, previousCash, cashChange, inventory, previousInventory, inventoryChange, expense, previousExpense, expenseChange);
+  const drivers = buildDrivers(revenue, previousRevenue, revenueChange, marginChange, cash, previousCash ?? Number.NaN, cashChange, inventory, previousInventory, inventoryChange, expense, previousExpense, expenseChange);
   const lossDriver = operatingLossDriver(operatingIncome, revenue);
   if (lossDriver) drivers.push(lossDriver);
   const expenseSpike = detectExpenseSpikeRecovery(expenseValues);
@@ -633,7 +682,8 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
     cashChange,
     previousCash,
     previousInventory,
-    hasCashRow: Boolean(cashRow),
+    cashComparison,
+    excelCashEvidenceVersion: 1,
     hasInventoryRow: Boolean(inventoryRow),
     inventory,
     inventoryChange,
@@ -682,15 +732,9 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
       }
       const balanceSheet = findSheet(workbookForSeries, ["Balance Sheet", "Balance_Sheet", "BalanceSheet"]);
       if (balanceSheet) {
-        const balanceRows = sheetRows(balanceSheet);
+        const balanceRows = financialSheetRows(balanceSheet);
         const balanceHeaderIndex = findPeriodHeaderIndex(balanceRows);
         const balanceLabels = periodLabels(balanceRows, balanceHeaderIndex);
-        const cashRow = findDataRow(balanceRows, [/^cash$/i, /^total cash/i, /cash and cash equivalents/i]);
-        if (cashRow && balanceLabels.length) {
-          const cashValues = rowValues(cashRow, balanceLabels.length);
-          const aligned = safeTrend(cashValues, balanceLabels);
-          series.push({ name: "Cash Position", values: aligned.values, periods: aligned.labels });
-        }
         const balanceInventoryRow = findDataRow(balanceRows, [/^inventory$/i, /total inventory/i, /inventory asset/i]);
         if (balanceInventoryRow && balanceLabels.length && !series.some((item) => item.name === "Inventory")) {
           const inventoryValues = rowValues(balanceInventoryRow, balanceLabels.length);
@@ -698,9 +742,8 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
           series.push({ name: "Inventory", values: aligned.values, periods: aligned.labels });
         }
       }
-      if (!series.some((item) => item.name === "Cash Position") && cashValues.length >= 2) {
-        const aligned = safeTrend(cashValues, labels);
-        series.push({ name: "Cash Position", values: aligned.values, periods: aligned.labels });
+      if (cashPoints.length) {
+        series.push({ name: "Cash Position", values: cashPoints.map(point => point.value), periods: cashPoints.map(point => point.period) });
       }
       if (!series.some((item) => item.name === "Inventory") && inventoryValues.length >= 2) {
         const aligned = safeTrend(inventoryValues, labels);
@@ -713,7 +756,7 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
 }
 
 function detailRowsFromSheet(sheet: XLSX.WorkSheet, inventory = false): Array<{ label: string; current: number; previous: number }> {
-  const rows = sheetRows(sheet);
+  const rows = financialSheetRows(sheet);
   if (!rows.length) return [];
   const headerIndex = findPeriodHeaderIndex(rows);
   const labels = periodLabels(rows, headerIndex);
@@ -957,15 +1000,18 @@ function detailedExcelAnalysis(workbook: XLSX.WorkBook, primarySheetName: string
 
 export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
   const fallbackSheetName = workbook.SheetNames[0] || "Financial Data";
-  const sheet = findSheet(workbook, ["P&L", "Profit and Loss", "Income Statement"]) || workbook.Sheets[fallbackSheetName];
+  const sheet = findSheet(workbook, ["P&L", "Profit and Loss", "Income Statement", "Monthly P&L"]) || workbook.Sheets[fallbackSheetName];
   const sheetName = sheet
     ? workbook.SheetNames.find((name) => workbook.Sheets[name] === sheet) || fallbackSheetName
     : fallbackSheetName;
   if (!sheet) throw new Error("No financial worksheet was found.");
-  const rows = sheetRows(sheet);
+  const rows = financialSheetRows(sheet);
   if (!rows.length) throw new Error("The financial worksheet is empty.");
 
-  const base = buildBriefingFromRows(rows, sheetName, workbook);
+  const balanceSheet = findSheet(workbook, ["Balance Sheet", "Balance_Sheet", "BalanceSheet"]);
+  const balanceRows = balanceSheet ? financialSheetRows(balanceSheet) : null;
+  const cashPoints = (balanceRows && excelCashPoints(balanceRows)) ?? excelCashPoints(rows) ?? [];
+  const base = buildBriefingFromRows(rows, sheetName, workbook, cashPoints);
   const inventorySheet = findSheet(workbook, ["Inventory_Summary"]);
   let inventoryOverride: { inventory: number; previousInventory: number; inventoryChange: number } | null = null;
   if (inventorySheet) {
@@ -980,12 +1026,9 @@ export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
       inventoryOverride = { inventory: current, previousInventory: previous, inventoryChange: changePercent(current, previous) };
     }
   }
-  const balanceSheet = findSheet(workbook, ["Balance Sheet", "Balance_Sheet", "BalanceSheet"]);
-  let cashOverride: { cash: number; previousCash: number; cashChange: number } | null = null;
   let balanceInventory: { inventory: number; previousInventory: number; inventoryChange: number } | null = null;
   let periodMismatchUnknown: string | null = null;
-  if (balanceSheet) {
-    const balanceRows = sheetRows(balanceSheet);
+  if (balanceRows) {
     const balanceHeaderIndex = findPeriodHeaderIndex(balanceRows);
     const balanceLabels = periodLabels(balanceRows, balanceHeaderIndex);
     const pnlHeaderIndex = findPeriodHeaderIndex(rows);
@@ -994,15 +1037,8 @@ export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
       const balanceRange = `${balanceLabels[0]}–${balanceLabels[balanceLabels.length - 1]}`;
       const pnlRange = `${pnlLabels[0]}–${pnlLabels[pnlLabels.length - 1]}`;
       if (balanceRange !== pnlRange) {
-        periodMismatchUnknown = `The balance sheet covers ${balanceRange} while the P&L covers ${pnlRange}; cash and inventory figures use the balance sheet's latest periods.`;
+        periodMismatchUnknown = `The balance sheet covers ${balanceRange} while the P&L covers ${pnlRange}; See the reported periods for each balance comparison.`;
       }
-    }
-    const cashRow = findDataRow(balanceRows, [/^cash$/i, /^total cash/i, /cash and cash equivalents/i]);
-    if (cashRow && balanceLabels.length >= 2) {
-      const values = rowValues(cashRow, balanceLabels.length);
-      const current = values[values.length - 1] ?? 0;
-      const previous = values[values.length - 2] ?? 0;
-      cashOverride = { cash: current, previousCash: previous, cashChange: changePercent(current, previous) };
     }
     const balanceInventoryRow = findDataRow(balanceRows, [/^inventory$/i, /total inventory/i, /inventory asset/i]);
     if (balanceInventoryRow && balanceLabels.length >= 2) {
@@ -1027,13 +1063,12 @@ export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
       }
     : null;
   const dataAvailability = {
-    cash: hasBalanceSheet || Boolean(base.hasCashRow),
-    inventory: hasBalanceSheet || Boolean(base.hasInventoryRow) || Boolean(inventoryOverride) || Boolean(inventoryDetailFallback),
+    cash: Boolean(base.cashComparison),
+    inventory: Boolean(balanceInventory) || Boolean(base.hasInventoryRow) || Boolean(inventoryOverride) || Boolean(inventoryDetailFallback),
   };
   const detailed = detailedExcelAnalysis(workbook, sheetName);
 
   const resolvedInventory = inventoryOverride ?? balanceInventory ?? inventoryDetailFallback ?? { inventory: base.inventory, previousInventory: base.previousInventory ?? base.inventory, inventoryChange: base.inventoryChange };
-  const resolvedCash = cashOverride ?? { cash: base.cash, previousCash: base.previousCash ?? base.cash, cashChange: base.cashChange };
   const coreDriverIds = new Set(["opex-growth", "cash-pressure", "inventory-growth", "margin-pressure"]);
   const resolvedPreviousRevenue = Number.isFinite(base.revenueChange) && base.revenueChange !== -100
     ? base.revenue / (1 + base.revenueChange / 100)
@@ -1043,9 +1078,9 @@ export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
     resolvedPreviousRevenue,
     base.revenueChange,
     base.marginChange,
-    resolvedCash.cash,
-    resolvedCash.previousCash,
-    resolvedCash.cashChange,
+    base.cash,
+    base.previousCash ?? Number.NaN,
+    base.cashChange,
     resolvedInventory.inventory,
     resolvedInventory.previousInventory,
     resolvedInventory.inventoryChange,
@@ -1070,9 +1105,6 @@ export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
   ]));
   return {
     ...base,
-    cash: resolvedCash.cash,
-    cashChange: resolvedCash.cashChange,
-    previousCash: resolvedCash.previousCash,
     previousInventory: resolvedInventory.previousInventory,
     dataAvailability,
     inventory: resolvedInventory.inventory,
@@ -1092,7 +1124,7 @@ export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
     unknowns: Array.from(new Set([
       ...base.unknowns,
       ...detailed.unknowns,
-      ...(!dataAvailability.cash ? ["The uploaded workbook does not include cash data, so cash position is unknown."] : []),
+      ...(!dataAvailability.cash ? ["A current cash balance could not be verified from the uploaded workbook."] : []),
       ...(inventoryDetailFallback ? ["Inventory is estimated from SKU detail — no inventory summary or balance sheet was provided."] : []),
       ...(periodMismatchUnknown ? [periodMismatchUnknown] : []),
     ])).slice(0, 10),

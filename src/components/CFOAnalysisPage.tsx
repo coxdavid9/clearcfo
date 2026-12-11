@@ -35,9 +35,12 @@ function priorityBadge(priority: string) {
   return "border-emerald-200 bg-emerald-50 text-emerald-700";
 }
 
-function analysisFingerprint(input: BriefingData) {
+function analysisFingerprint(input: BriefingData, companyId: string | null) {
   return JSON.stringify({
-    analysisVersion: 5,
+    analysisVersion: 7,
+    companyId,
+    verifiedCashFlow: input.verifiedCashFlow,
+    cashComparison: input.cashComparison,
     operatingIncome: input.operatingIncome,
     operatingExpense: input.operatingExpense,
     companyName: input.companyName,
@@ -103,7 +106,7 @@ export default function CFOAnalysisPage() {
         }
         const input = briefing;
         window.localStorage.removeItem(LEGACY_ANALYSIS_CACHE_KEY);
-        const fingerprint = analysisFingerprint(input);
+        const fingerprint = analysisFingerprint(input, activeCompanyId);
         if (!cancelled) { setData(input); setHasValidBriefing(true); }
 
         const cachedRaw = window.localStorage.getItem(ANALYSIS_CACHE_KEY);
@@ -119,7 +122,7 @@ export default function CFOAnalysisPage() {
 
         const response = await fetch("/api/cfo-analysis", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ companyName: input.companyName, financialSnapshot: { operatingIncome: input.operatingIncome, grossProfit: input.grossProfit, operatingExpense: input.operatingExpense, previousOperatingExpense: input.previousOperatingExpense, revenue: input.revenue, revenueChange: input.revenueChange, grossMargin: input.grossMargin, marginChange: input.marginChange, cash: input.cash, cashChange: input.cashChange, liveCash: input.liveCash ?? null, liveCashAsOf: input.liveCashAsOf ?? null, inventory: input.inventory, inventoryChange: input.inventoryChange }, dataAvailability: input.dataAvailability ?? { cash: true, inventory: true }, trendSeries: input.trendSeries.map((series) => ({ ...series, values: series.values.slice(-12), periods: series.periods.slice(-12) })), detectedIssues: input.alerts, financialDrivers: input.drivers, driverRelationships: input.relationships, detailDrivers: input.detailDrivers, financialRatios: input.ratios ?? [], monthToDate: input.mtdComparison ?? null, varianceMovers: (input.detailDrivers ?? []).slice(0, 10), cashFlowBridge: input.cashFlow ?? null, currentRecommendation: input.recommendation, businessHealth: input.health, analysisConfidence: input.confidence, recentRevenueTrend: input.trend.slice(-12), periods: input.periods.slice(-12), multiPeriodInsights: input.trendInsights, knownUnknowns: input.unknowns }),
+          body: JSON.stringify({ companyId: activeCompanyId, source: input.source, companyName: input.companyName, financialSnapshot: { operatingIncome: input.operatingIncome, grossProfit: input.grossProfit, operatingExpense: input.operatingExpense, previousOperatingExpense: input.previousOperatingExpense, revenue: input.revenue, revenueChange: input.revenueChange, grossMargin: input.grossMargin, marginChange: input.marginChange, cash: input.cash, cashChange: input.cashChange, liveCash: input.liveCash ?? null, liveCashAsOf: input.liveCashAsOf ?? null, inventory: input.inventory, inventoryChange: input.inventoryChange }, dataAvailability: input.dataAvailability ?? { cash: true, inventory: true }, trendSeries: input.trendSeries.map((series) => ({ ...series, values: series.values.slice(-12), periods: series.periods.slice(-12) })), detectedIssues: input.alerts, financialDrivers: input.drivers, driverRelationships: input.relationships, detailDrivers: input.detailDrivers, financialRatios: input.ratios ?? [], monthToDate: input.mtdComparison ?? null, varianceMovers: (input.detailDrivers ?? []).slice(0, 10), cashComparison: input.source === "upload" ? input.cashComparison ?? null : null, currentRecommendation: input.recommendation, businessHealth: input.health, analysisConfidence: input.confidence, recentRevenueTrend: input.trend.slice(-12), periods: input.periods.slice(-12), multiPeriodInsights: input.trendInsights, knownUnknowns: input.unknowns }),
         });
         const payload = await response.json();
         if (!response.ok) throw new Error(payload?.error || "ClearCFO could not generate the AI analysis.");

@@ -6,12 +6,12 @@ import { getActiveCompanyId, isQuickBooksCacheUsable } from "../lib/company-scop
 
 const CACHE_KEY = "clearcfo_qb_briefing_cache";
 const AI_CACHE_KEY = "clearcfo_qb_ai_analysis_cache";
-const ANALYSIS_VERSION = 5;
+const ANALYSIS_VERSION = 7;
 
 type Props = { enabled?: boolean };
 
-function briefingSignature(briefing: BriefingData): string {
-  return JSON.stringify({ analysisVersion: ANALYSIS_VERSION, operatingIncome: briefing.operatingIncome, revenue: briefing.revenue, revenueChange: briefing.revenueChange, margin: briefing.grossMargin, marginChange: briefing.marginChange, cash: briefing.cash, cashChange: briefing.cashChange, liveCash: briefing.liveCash ?? null, liveCashAsOf: briefing.liveCashAsOf ?? null, inventory: briefing.inventory, inventoryChange: briefing.inventoryChange, operatingExpense: briefing.operatingExpense, previousOperatingExpense: briefing.previousOperatingExpense, drivers: briefing.drivers, detailDrivers: briefing.detailDrivers, relationships: briefing.relationships, unknowns: briefing.unknowns, trend: briefing.trend, periods: briefing.periods });
+function briefingSignature(briefing: BriefingData, companyId: string | null): string {
+  return JSON.stringify({ analysisVersion: ANALYSIS_VERSION, companyId, verifiedCashFlow: briefing.verifiedCashFlow, cashComparison: briefing.cashComparison, operatingIncome: briefing.operatingIncome, revenue: briefing.revenue, revenueChange: briefing.revenueChange, margin: briefing.grossMargin, marginChange: briefing.marginChange, cash: briefing.cash, cashChange: briefing.cashChange, liveCash: briefing.liveCash ?? null, liveCashAsOf: briefing.liveCashAsOf ?? null, inventory: briefing.inventory, inventoryChange: briefing.inventoryChange, operatingExpense: briefing.operatingExpense, previousOperatingExpense: briefing.previousOperatingExpense, drivers: briefing.drivers, detailDrivers: briefing.detailDrivers, relationships: briefing.relationships, unknowns: briefing.unknowns, trend: briefing.trend, periods: briefing.periods });
 }
 
 function normalizePercentageText(value: string): string {
@@ -34,6 +34,7 @@ function normalizeAnalysis(analysis: AIAnalysis): AIAnalysis {
 
 export default function AIAnalysisPanel({ enabled = true }: Props) {
   const [briefing, setBriefing] = useState<BriefingData | null>(null);
+  const [briefingCompanyId, setBriefingCompanyId] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<AIAnalysis | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -50,13 +51,16 @@ export default function AIAnalysisPanel({ enabled = true }: Props) {
         const cachedBriefing = window.localStorage.getItem(CACHE_KEY);
         if (cachedBriefing) {
           const parsed = JSON.parse(cachedBriefing) as BriefingData;
-          if (parsed?.companyName && Array.isArray(parsed.alerts)) setBriefing(parsed);
+          if (parsed?.companyName && Array.isArray(parsed.alerts)) {
+            setBriefing(parsed);
+            setBriefingCompanyId(activeCompanyId);
+          }
         }
         const cachedAnalysis = window.localStorage.getItem(AI_CACHE_KEY);
         const cachedSignature = window.localStorage.getItem(`${AI_CACHE_KEY}_signature`);
         if (cachedAnalysis && cachedSignature && cachedBriefing) {
           const parsedBriefing = JSON.parse(cachedBriefing) as BriefingData;
-          if (cachedSignature === briefingSignature(parsedBriefing)) setAnalysis(normalizeAnalysis(JSON.parse(cachedAnalysis) as AIAnalysis));
+          if (cachedSignature === briefingSignature(parsedBriefing, activeCompanyId)) setAnalysis(normalizeAnalysis(JSON.parse(cachedAnalysis) as AIAnalysis));
         }
       } catch {
         // Ignore malformed local cache and allow a fresh analysis.
@@ -66,8 +70,9 @@ export default function AIAnalysisPanel({ enabled = true }: Props) {
     const handleSync = (event: Event) => {
       const payload = (event as CustomEvent)?.detail;
       const nextBriefing = payload?.briefing as BriefingData | undefined;
-      if (nextBriefing?.companyName) {
+      if (nextBriefing?.companyName && typeof payload.companyId === "string") {
         setBriefing(nextBriefing);
+        setBriefingCompanyId(payload.companyId);
         setAnalysis(null);
         setError("");
         setExpanded(false);
@@ -87,7 +92,16 @@ export default function AIAnalysisPanel({ enabled = true }: Props) {
     setError("");
     setExpanded(true);
 
+    const companyId = await getActiveCompanyId();
+    if (!companyId || companyId !== briefingCompanyId || !isQuickBooksCacheUsable(companyId)) {
+      setLoading(false);
+      setError("The current business needs a fresh briefing before analysis.");
+      return;
+    }
     const body = JSON.stringify({
+      companyId,
+      source: briefing.source,
+      dataAvailability: briefing.dataAvailability,
       companyName: briefing.companyName,
       financialSnapshot: {
         operatingIncome: briefing.operatingIncome,
@@ -113,7 +127,7 @@ export default function AIAnalysisPanel({ enabled = true }: Props) {
       financialRatios: briefing.ratios ?? [],
       monthToDate: briefing.mtdComparison ?? null,
       varianceMovers: (briefing.detailDrivers ?? []).slice(0, 10),
-      cashFlowBridge: briefing.cashFlow ?? null,
+      cashComparison: briefing.source === "upload" ? briefing.cashComparison ?? null : null,
       currentRecommendation: briefing.recommendation,
       businessHealth: briefing.health,
       analysisConfidence: briefing.confidence,
@@ -147,7 +161,7 @@ export default function AIAnalysisPanel({ enabled = true }: Props) {
           const nextAnalysis = normalizeAnalysis(payload.analysis as AIAnalysis);
           setAnalysis(nextAnalysis);
           window.localStorage.setItem(AI_CACHE_KEY, JSON.stringify(nextAnalysis));
-          window.localStorage.setItem(`${AI_CACHE_KEY}_signature`, briefingSignature(briefing));
+          window.localStorage.setItem(`${AI_CACHE_KEY}_signature`, briefingSignature(briefing, companyId));
           return;
         } catch (err) {
           lastError = err instanceof Error ? err.message : "ClearCFO could not reach the AI analysis service.";
