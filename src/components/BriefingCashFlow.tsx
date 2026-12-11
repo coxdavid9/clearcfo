@@ -12,31 +12,30 @@ export function formatCashEvidence(value: number, code?: string, signed = false)
 function CashWaterfall({ flow, steps }: { flow: VerifiedCashFlow; steps: NonNullable<ReturnType<typeof buildWaterfall>> }) {
   const min = Math.min(0, ...steps.map(step => step.end));
   const max = Math.max(0, ...steps.map(step => step.end));
-  const y = (value: number) => 6 + 88 * (max - value) / (max - min || 1);
+  const position = (value: number) => max === min ? 50 : 3 + 94 * (value - min) / (max - min);
   return (
     <>
       <p className="mt-1 text-sm text-slate-600">{flow.start} to {flow.end} · QuickBooks · {flow.currency}{flow.basis ? ` · ${flow.basis} basis` : ""}</p>
       <figure className="mt-4">
-        <svg aria-hidden="true" className="hidden h-36 w-full xl:block" viewBox={`0 0 ${steps.length * 48} 100`} preserveAspectRatio="none">
-          <line x1="0" x2={steps.length * 48} y1={y(0)} y2={y(0)} stroke="#94a3b8" strokeWidth="0.7" />
+        <dl className="text-sm tabular-nums">
           {steps.map((step, index) => {
-            const x = index * 48 + 10;
-            const top = Math.min(y(step.start), y(step.end));
-            const height = Math.abs(y(step.start) - y(step.end));
+            const start = position(step.start);
+            const end = position(step.end);
             const color = step.total ? "#0f172a" : step.value < 0 ? "#be123c" : "#2563eb";
-            return <g key={step.label}>
-              {index < steps.length - 1 && <line x1={x + 28} x2={x + 48} y1={y(step.end)} y2={y(step.end)} stroke="#64748b" strokeDasharray="2 2" strokeWidth="0.7" />}
-              <rect x={x} y={top} width="28" height={height || 1} fill={color} />
-            </g>;
+            return (
+              <div key={step.label} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-slate-100 py-2 xl:min-h-12 xl:grid-cols-[8rem_minmax(0,1fr)_8rem]">
+                <dt className="text-slate-700">{step.label}</dt>
+                <dd className="contents">
+                  <svg aria-hidden="true" className="hidden h-5 w-full overflow-visible xl:block" viewBox="0 0 100 20" preserveAspectRatio="none">
+                    <line x1={position(0)} x2={position(0)} y1="-14" y2="34" stroke="#cbd5e1" vectorEffect="non-scaling-stroke" />
+                    {index < steps.length - 1 && <line x1={end} x2={end} y1="10" y2="58" stroke="#64748b" strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />}
+                    <rect x={Math.min(start, end)} y="5" width={Math.abs(end - start) || 0.5} height="10" fill={color} />
+                  </svg>
+                  <span className="text-right font-semibold text-slate-900">{formatCashEvidence(step.value, flow.currency, !step.total)}</span>
+                </dd>
+              </div>
+            );
           })}
-        </svg>
-        <dl className="text-sm tabular-nums xl:grid xl:gap-1 xl:text-center xl:text-xs" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
-          {steps.map(step => (
-            <div key={step.label} className="flex items-baseline justify-between gap-3 border-b border-slate-100 py-2 xl:block xl:border-0">
-              <dt className="min-w-0 break-words text-slate-700">{step.label}</dt>
-              <dd className="shrink-0 break-words font-semibold text-slate-900">{formatCashEvidence(step.value, flow.currency, !step.total)}</dd>
-            </div>
-          ))}
         </dl>
         <figcaption className="mt-3 text-sm text-slate-600">
           Net change {formatCashEvidence(flow.movement, flow.currency, true)}
