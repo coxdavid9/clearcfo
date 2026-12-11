@@ -56,6 +56,9 @@ jobs:
       - name: Verify operating losses and evidence boundaries
         run: npm run test:insight-evidence
 
+      - name: Verify cash evidence and reconciliation
+        run: node --experimental-strip-types scripts/cash-evidence-regression.mjs
+
       - name: Run Excel header regression test
         run: npm run test:excel-header
 

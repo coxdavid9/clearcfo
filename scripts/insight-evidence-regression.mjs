@@ -10,8 +10,10 @@ const read = file => fs.readFile(new URL(file, import.meta.url), "utf8");
 const policyUrl = dataUrl(compile(await read("../src/lib/briefing/evidence-policy.ts")));
 const scenarioUrl = dataUrl(compile(await read("../src/lib/scenario-detection.ts")));
 const { applyEvidencePolicy, operatingLossDriver } = await import(policyUrl);
+const cashEvidenceUrl = dataUrl(compile(await read("../src/lib/briefing/cash-evidence.ts")));
 const engineJs = compile(await read("../src/lib/briefing/engine.ts"))
   .replace('import * as XLSX from "xlsx";', 'const XLSX = globalThis.__insightXlsx;')
+  .replace('from "./cash-evidence"', `from "${cashEvidenceUrl}"`)
   .replace('from "./evidence-policy"', `from "${policyUrl}"`)
   .replace('from "../../lib/scenario-detection"', `from "${scenarioUrl}"`);
 const engineUrl = dataUrl(engineJs);
@@ -90,6 +92,7 @@ assert.equal(healthy.actions.length, 0);
 // Exercise the QuickBooks builder too, using the same reported costs.
 const constraintsUrl = dataUrl(compile(await read("../src/lib/briefing/emerging-constraints.ts")));
 const qbJs = compile(await read("../src/lib/quickbooks-briefing.ts"))
+  .replace('from "./briefing/cash-evidence"', `from "${cashEvidenceUrl}"`)
   .replace('from "./briefing/engine"', `from "${engineUrl}"`)
   .replace('from "./briefing/evidence-policy"', `from "${policyUrl}"`)
   .replace('from "./briefing/emerging-constraints"', `from "${constraintsUrl}"`);
@@ -104,6 +107,7 @@ assert.ok(qb.drivers.some(driver => driver.id === "operating-loss"));
 
 // Execute the real HTTP route with a deliberately unsafe model response.
 let sentInstructions;
+let providerEvidence;
 const doubles = {
   applyEvidencePolicy,
   NextResponse: { json: (body, init) => Response.json(body, init) },
@@ -128,7 +132,9 @@ const originalSupabaseUrl = process.env.SUPABASE_URL;
 delete process.env.SUPABASE_URL;
 process.env.OPENAI_API_KEY = "test-only";
 globalThis.fetch = async (_url, init) => {
-  sentInstructions = JSON.parse(init.body).instructions;
+  const request = JSON.parse(init.body);
+  sentInstructions = request.instructions;
+  providerEvidence = JSON.parse(request.input);
   return Response.json({ output_text: JSON.stringify(generated) });
 };
 try {
@@ -137,8 +143,10 @@ try {
   }));
   assert.equal(foreign.status, 403);
   assert.equal(sentInstructions, undefined, "Denied company must not reach the AI provider");
-  const response = await route.POST(new Request("https://theclearcfo.com/api/cfo-analysis", { method: "POST", body: JSON.stringify(body) }));
+  const response = await route.POST(new Request("https://theclearcfo.com/api/cfo-analysis", { method: "POST", body: JSON.stringify({ ...body, cashFlowBridge: { operatingCashFlow: 1 }, financialSnapshot: { ...body.financialSnapshot, cashFlow: { operatingCashFlow: 1 } } }) }));
   assert.equal(response.status, 200);
+  assert.equal(providerEvidence.cashFlowBridge, undefined);
+  assert.equal(providerEvidence.financialSnapshot.cashFlow, undefined);
   const payload = await response.json();
   assert.ok(payload.analysis.actions.every(action => action.estimatedImpact === null));
   assert.match(payload.analysis.executiveSummary, /operating loss/);

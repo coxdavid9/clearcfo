@@ -1,4 +1,5 @@
-import type { BriefingData, FinancialDriver, FinancialRatio, CashFlowBridge, CashFlowLine, DetailDriver, MtdComparison, MtdMetricComparison, KpiBreakdowns } from "./briefing/engine";
+import { reconcileQuickBooksCashFlow, reportDateColumn, reportedAmount, type CashComparison } from "./briefing/cash-evidence";
+import type { BriefingData, FinancialDriver, FinancialRatio, DetailDriver, MtdComparison, MtdMetricComparison, KpiBreakdowns } from "./briefing/engine";
 import { operatingLossDriver } from "./briefing/evidence-policy";
 import { currency, formatPoints } from "./briefing/engine";
 import { detectCashSqueeze, detectMarginErosion, type EmergingConstraint } from "./briefing/emerging-constraints";
@@ -846,7 +847,7 @@ function buildKpiBreakdowns(args: {
   const cashMatchesNetIncome = Number.isFinite(currentNetIncome) && Math.abs(cashDelta - (currentNetIncome as number)) < 1;
   const cashInsight = cashMatchesNetIncome
     ? cashDelta >= 0
-      ? "Cash grew " + currency.format(Math.abs(cashDelta)) + " in " + periodLabel + " — every dollar of reported profit landed in the bank."
+      ? "Cash grew " + currency.format(Math.abs(cashDelta)) + " in " + periodLabel + " — matching reported net income."
       : "Cash declined " + currency.format(Math.abs(cashDelta)) + " in " + periodLabel + " — matching the reported net loss."
     : "Cash " + (cashDelta >= 0 ? "grew " : "declined ") + currency.format(Math.abs(cashDelta)) + " in " + periodLabel + ". The account breakdown shows where the reported cash position sits.";
 
@@ -1021,55 +1022,37 @@ function buildManagementQuestions(
   return questions.slice(0, 5);
 }
 
-// Indirect-method operating cash flow bridge for the latest synced period.
-// Starts from net income and adjusts for working-capital changes. The
-// "other operating changes" line is the plug that reconciles the bridge to
-// the reported change in cash — it is labeled as such, never hidden.
-function buildCashFlow(args: {
-  pnlRows: ReportNode[];
-  pnlPeriods: string[];
-  currentLabel: string;
-  balanceRows: ReportNode[];
-  balancePeriods: string[];
-  previousLabel: string | null;
-  currentCash: number;
-  previousCash: number;
-  cashKnown: boolean;
-}): { bridge: CashFlowBridge | null; unknowns: string[] } {
-  const unknowns: string[] = [];
-  const { pnlRows, pnlPeriods, currentLabel, balanceRows, balancePeriods, previousLabel, currentCash, previousCash, cashKnown } = args;
-  const netRow = pnlRows.find((row) => row.type === "Section" && clean(row.label) === "net income");
-  const netSeries = netRow ? netRow.values : pickSeries(pnlRows, [/^netincome$/], [/^net income$/], pnlPeriods.length);
-  const netByLabel = new Map<string, number>();
-  if (netSeries) pnlPeriods.forEach((label, index) => { if (Number.isFinite(netSeries[index])) netByLabel.set(label, netSeries[index]); });
-  const netIncome = netByLabel.get(currentLabel);
-  if (netIncome === undefined) {
-    unknowns.push("QuickBooks did not return a net income figure, so ClearCFO could not build the cash flow bridge.");
-    return { bridge: null, unknowns };
-  }
-  const point = (labels: RegExp[]) => balancePoint(balanceRows, balancePeriods, [], labels, currentLabel, previousLabel);
-  const receivables = point([/^accounts receivable$/, /^total accounts receivable$/]);
-  const payables = point([/^accounts payable$/, /^total accounts payable$/]);
-  const inventoryPt = point([/^inventory asset$/, /^inventory$/, /^total inventory asset$/, /^total inventory$/]);
-  const lines: CashFlowLine[] = [{ label: "Net income", value: netIncome }];
-  const both = (p: BalancePoint) => p.hasCurrent && p.hasPrevious;
-  if (both(receivables)) {
-    const delta = receivables.current - receivables.previous;
-    lines.push({ label: delta >= 0 ? "Increase in accounts receivable" : "Decrease in accounts receivable", value: -delta });
-  }
-  if (both(inventoryPt)) {
-    const delta = inventoryPt.current - inventoryPt.previous;
-    lines.push({ label: delta >= 0 ? "Increase in inventory" : "Decrease in inventory", value: -delta });
-  }
-  if (both(payables)) {
-    const delta = payables.current - payables.previous;
-    lines.push({ label: delta >= 0 ? "Increase in accounts payable" : "Decrease in accounts payable", value: delta });
-  }
-  const cashChange = cashKnown ? currentCash - previousCash : null;
-  const subtotal = lines.reduce((sum, line) => sum + line.value, 0);
-  if (cashChange !== null) lines.push({ label: "Other operating changes", value: cashChange - subtotal });
-  const operatingCashFlow = lines.reduce((sum, line) => sum + line.value, 0);
-  return { bridge: { lines, operatingCashFlow, cashChange }, unknowns };
+function cashComparisonFromBalanceSheet(report: any, current: string, previous?: string, requireDates = false): CashComparison | null {
+  const columns = report?.Columns?.Column ?? [];
+  const collectSections = (rows: any[]): any[] => rows.flatMap(row =>
+    row?.Summary ? [row, ...collectSections(row?.Rows?.Row ?? [])] : collectSections(row?.Rows?.Row ?? []));
+  const rows = collectSections(report?.Rows?.Row ?? []);
+  const totals = rows.filter((row: any) => {
+    const label = clean(row?.Summary?.ColData?.[0]?.value);
+    return /^(total cash and cash equivalents|total bank accounts|total cash and bank|total cash)$/.test(label);
+  });
+  if (totals.length !== 1) return null;
+  const point = (period?: string) => {
+    if (!period) return null;
+    const matches = columns.flatMap((column: any, index: number) => index > 0 && column?.ColTitle?.trim() === period ? [index] : []);
+    if (matches.length !== 1) return null;
+    const month = monthDates(period);
+    if (requireDates && (!month || reportDateColumn(report, month.end) !== matches[0])) return null;
+    const value = reportedAmount(totals[0].Summary.ColData[matches[0]]?.value);
+    return value === null ? null : { period, value };
+  };
+  const closing = point(current);
+  return closing ? { opening: point(previous), closing, currency: report?.Header?.Currency } : null;
+}
+
+function monthDates(label: string) {
+  const match = /^([A-Za-z]+) (\d{4})$/.exec(label);
+  if (!match) return null;
+  const month = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    .indexOf(match[1].slice(0, 3).toLowerCase());
+  if (month < 0) return null;
+  const date = (m: number, day: number) => new Date(Date.UTC(Number(match[2]), m, day)).toISOString().slice(0, 10);
+  return { start: date(month, 1), end: date(month + 1, 0), priorEnd: date(month, 0) };
 }
 
 export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, companyName: string | null, detailReports: Record<string, any> = {}, previousConstraint: EmergingConstraint | EmergingConstraint[] | null = null): BriefingData {
@@ -1162,17 +1145,22 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     operatingExpense: currentExpense,
     inventory: Number.isFinite(inventoryAligned[current]) ? inventoryAligned[current] : Number.NaN,
   });
-  const cashFlowResult = buildCashFlow({
-    pnlRows,
-    pnlPeriods,
-    currentLabel: activePeriods[current],
-    balanceRows,
-    balancePeriods,
-    previousLabel: previous >= 0 ? activePeriods[previous] : null,
-    currentCash,
-    previousCash,
-    cashKnown: Number.isFinite(cashAligned[current]) && (previous < 0 || Number.isFinite(cashAligned[previous])),
-  });
+  const cashComparison = cashComparisonFromBalanceSheet(balanceSheet, activePeriods[current], activePeriods[previous]);
+  const month = monthDates(activePeriods[current]);
+  const datedCash = cashComparisonFromBalanceSheet(balanceSheet, activePeriods[current], activePeriods[previous], true);
+  const priorMonth = datedCash?.opening && monthDates(datedCash.opening.period);
+  const basis = profitAndLoss?.Header?.ReportBasis;
+  const currencyCode = profitAndLoss?.Header?.Currency;
+  const verifiedCashFlow = month && priorMonth?.end === month.priorEnd && datedCash?.opening &&
+    reportDateColumn(profitAndLoss, month.end, month.start) !== null &&
+    month.end <= new Date().toISOString().slice(0, 10) &&
+    typeof currencyCode === "string" && cashComparison.currency === currencyCode &&
+    balanceSheet?.Header?.ReportBasis === basis
+    ? reconcileQuickBooksCashFlow(detailReports.cashFlowStatement, {
+      start: month.start, end: month.end, currency: currencyCode, basis,
+      opening: datedCash.opening.value, closing: datedCash.closing.value,
+    })
+    : null;
   const alerts = buildAlerts(revenueChange, cashChange, inventoryChange, expenseChange);
   const detailed = buildDetailedDrivers(detailReports);
   const reconciliationDriver: FinancialDriver | null = pnlReconciliation
@@ -1283,11 +1271,12 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     trendSeries,
     mtdComparison: buildDayMatchedComparison(detailReports.mtdCurrent, detailReports.mtdPrevious),
     ratios: ratioResult.ratios,
-    cashFlow: cashFlowResult.bridge,
+    cashComparison,
+    verifiedCashFlow,
     kpiBreakdowns,
     emergingConstraints,
     unknowns: [
-      ...cashFlowResult.unknowns,
+
       ...ratioResult.unknowns,
       ...(cashSeries ? [] : ["QuickBooks did not return a cash balance series for the requested periods."]),
       ...(inventory ? [] : ["QuickBooks did not return an inventory balance series for the requested periods."]),

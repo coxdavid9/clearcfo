@@ -54,7 +54,7 @@ const instructions = [
   "If inventory is rising relative to revenue and detailed SKU or aging information is unavailable, recommend reviewing inventory aging, purchasing cadence, demand support, and slow-moving stock.",
   "If operating expenses spike and subsequently recover, identify that spike/recovery pattern separately from any revenue movement and investigate whether the expense was truly non-recurring.",
   "Return 1 to 4 practical management actions and 0 to 4 material unknowns. Every action should relate to supplied financial evidence.",
-  "When balance-sheet ratios, day-matched month-to-date comparisons, account/customer/vendor movements, or cash-flow bridge information are supplied, use them as evidence where they support the analysis.",
+  "When balance-sheet ratios, day-matched month-to-date comparisons, account/customer/vendor movements, or reconciled cash-flow information are supplied, use them as evidence where they support the analysis. Cash balances alone cannot establish operating cash flow, owner draws, or principal repayments. Use financing details only when explicitly identified in verifiedCashFlow, and treat them as included in the financing subtotal.",
   "For every dollar-denominated amount in the analysis, always include the $ symbol. This applies to revenue, cash, prior-period balances, expenses, inventory, accounts receivable, estimated impact, dollar movements, ranges, and any other monetary amount. Never write a dollar amount as a bare number.",
   "For every action return estimatedImpact as null. This input has no validated action-benefit model. An inventory increase, loss, balance, or dollar exposure is an observed fact, never an estimate of achievable savings or action impact.",
   "SKU stock balances and changes do not establish sales velocity, age, turnover, excess stock, or demand. Never call SKUs identified slow-moving based on balances alone. Recommend obtaining SKU sales or usage and stock age before deciding whether to change purchases or discount stock.",
@@ -267,6 +267,10 @@ export async function POST(request: Request) {
     const snapshot = bodyObject.financialSnapshot && typeof bodyObject.financialSnapshot === "object"
       ? bodyObject.financialSnapshot as Record<string, unknown>
       : {};
+    delete bodyObject.cashFlowBridge;
+    delete bodyObject.cashFlow;
+    delete snapshot.cashFlowBridge;
+    delete snapshot.cashFlow;
     const currentExpense = asFiniteNumber(snapshot.operatingExpense);
     const previousExpense = asFiniteNumber(snapshot.previousOperatingExpense);
     const liveCash = asFiniteNumber(snapshot.liveCash);

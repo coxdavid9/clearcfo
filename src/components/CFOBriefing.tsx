@@ -44,6 +44,14 @@ function formatTrendValue(metricKey: string, value: number): string {
   return metricKey === "margin" ? `${value.toFixed(1)}%` : currency.format(value);
 }
 
+function formatCashEvidence(value: number, code?: string, signed = false): string {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: code && /^[A-Z]{3}$/.test(code) ? code : "USD",
+    signDisplay: signed ? "exceptZero" : "auto",
+  }).format(value);
+}
+
 function KpiDrilldown({ breakdown }: { breakdown?: NonNullable<BriefingData["kpiBreakdowns"]>[keyof NonNullable<BriefingData["kpiBreakdowns"]>] }) {
   if (!breakdown) return null;
   const total = breakdown.rows.reduce((sum, row) => sum + Math.max(0, row.current), 0);
@@ -572,6 +580,12 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
     { key: "cash" as const, label: "Cash Position", value: data.dataAvailability?.cash === false ? "—" : currency.format(data.cash), change: data.dataAvailability?.cash === false ? Number.NaN : data.cashChange, tone: data.dataAvailability?.cash === false ? "text-slate-500" : data.cashChange > 0 ? "text-emerald-600" : data.cashChange < 0 ? "text-red-600" : "text-amber-600", signal: data.dataAvailability?.cash === false ? "bg-slate-400" : data.cashChange > 0 ? "bg-emerald-500" : data.cashChange < 0 ? "bg-red-500" : "bg-amber-400", available: data.dataAvailability?.cash !== false, cashAsOfDate: data.cashAsOfDate, liveCashNote: data.liveCashNote },
     { key: "inventory" as const, label: "Inventory", value: data.dataAvailability?.inventory === false ? "—" : currency.format(data.inventory), change: data.dataAvailability?.inventory === false ? Number.NaN : data.inventoryChange, tone: data.dataAvailability?.inventory === false ? "text-slate-500" : !Number.isFinite(data.inventoryChange) ? "text-slate-500" : data.inventoryChange > 0 ? "text-amber-600" : data.inventoryChange < 0 ? "text-emerald-600" : "text-slate-500", signal: data.dataAvailability?.inventory === false ? "bg-slate-400" : data.inventoryChange > 0 ? "bg-amber-400" : data.inventoryChange < 0 ? "bg-emerald-500" : "bg-slate-400", available: data.dataAvailability?.inventory !== false },
   ];
+  const verifiedCashFlow = data.verifiedCashFlow;
+  const cashComparison = data.cashComparison ?? (demoMode && data.previousCash !== undefined ? {
+    opening: { period: data.periods.at(-2) ?? "Prior period", value: data.previousCash },
+    closing: { period: data.periods.at(-1) ?? "Current period", value: data.cash },
+    currency: "USD",
+  } : null);
   const mtd = data.mtdComparison;
   const attentionCandidates = useMemo(() => {
     const driverCandidates = data.drivers.map((driver) => ({
@@ -753,7 +767,9 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
               )}
             </div>
             <div className="mt-2 grid grid-cols-4 text-[10px] font-medium text-slate-400">{trendLabelIndices.map((index) => <span key={`${trendPeriods[index] || index}-${index}`} className={index === trendLabelIndices[trendLabelIndices.length - 1] ? "text-right" : index === 0 ? "text-left" : "text-center"}>{trendPeriods[index] || (index === 0 ? "Prior" : "Current")}</span>)}</div>
-            <KpiDrilldown breakdown={data.kpiBreakdowns?.[activeMetricKey]} />
+            <KpiDrilldown breakdown={activeMetricKey === "cash" && data.source === "quickbooks" && data.kpiBreakdowns?.cash
+              ? { ...data.kpiBreakdowns.cash, insight: "Balances shown by reported account." }
+              : data.kpiBreakdowns?.[activeMetricKey]} />
           </section>
 
           {mtd && <section className="mt-6 rounded-xl border border-blue-100 bg-blue-50/60 px-5 py-4" aria-label="Month to date">
@@ -761,15 +777,40 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
             {mtd.revenue.current === 0 && mtd.operatingExpense.current === 0 && mtd.netIncome.current === 0 && <p className="mt-1 text-xs text-slate-500">{new Date().getDate()} days in, nothing posted yet — {data.periods[data.periods.length - 1] || "the latest complete month"} is the latest complete month above.</p>}
           </section>}
 
-          {data.cashFlow && <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm" aria-labelledby="cash-flow-heading">
+          <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm" aria-labelledby="cash-flow-heading">
             <p id="cash-flow-heading" className="text-xs font-bold uppercase tracking-[0.18em] text-slate-500">CASH FLOW</p>
-            <p className="mt-1 text-xs text-slate-500">From net income to cash: working-capital changes for the latest period.</p>
-            <div className="mt-4 space-y-2">
-              {[...data.cashFlow.lines].sort((a, b) => Math.abs(b.value) - Math.abs(a.value)).slice(0, 5).map((line) => <div key={line.label} className="flex items-center justify-between gap-3 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2"><p className="text-sm font-medium text-slate-800">{line.label}</p><p className={line.value >= 0 ? "text-sm font-bold text-emerald-600" : "text-sm font-bold text-red-600"}>{line.value >= 0 ? "+" : "−"}{currency.format(Math.abs(Math.round(line.value)))}</p></div>)}
-              <div className="flex items-center justify-between gap-3 rounded-lg bg-blue-600 px-3 py-2.5"><p className="text-sm font-bold text-white">Net cash from operations</p><p className="text-sm font-bold text-white">{data.cashFlow.operatingCashFlow >= 0 ? "+" : "−"}{currency.format(Math.abs(Math.round(data.cashFlow.operatingCashFlow)))}</p></div>
-            </div>
-            {data.cashFlow.cashChange !== null && <p className="mt-3 text-xs text-slate-500">Reported change in cash: {data.cashFlow.cashChange >= 0 ? "+" : "−"}{currency.format(Math.abs(Math.round(data.cashFlow.cashChange)))}.</p>}
-          </section>}
+            {verifiedCashFlow ? <>
+              <p className="mt-1 text-xs text-slate-500">QuickBooks · {verifiedCashFlow.start} to {verifiedCashFlow.end} · {verifiedCashFlow.basis} basis</p>
+              <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 text-sm">
+                <dt>Opening cash</dt><dd>{formatCashEvidence(verifiedCashFlow.opening, verifiedCashFlow.currency)}</dd>
+                {verifiedCashFlow.sections.map(line => <div key={line.label} className="contents">
+                  <dt>{line.label}</dt><dd>{formatCashEvidence(line.value, verifiedCashFlow.currency, true)}</dd>
+                </div>)}
+                <dt>Net change in cash</dt><dd>{formatCashEvidence(verifiedCashFlow.movement, verifiedCashFlow.currency, true)}</dd>
+                <dt>Closing cash</dt><dd>{formatCashEvidence(verifiedCashFlow.closing, verifiedCashFlow.currency)}</dd>
+              </dl>
+              {verifiedCashFlow.financingDetails.length > 0 && <div className="mt-3 border-l border-slate-200 pl-3">
+                  <p className="text-xs text-slate-500">Included in financing</p>
+                  <ul>{verifiedCashFlow.financingDetails.map((line, index) => <li key={index} className="flex justify-between gap-4">
+                    <span>{line.label}</span><span>{formatCashEvidence(line.value, verifiedCashFlow.currency, true)}</span>
+                  </li>)}</ul>
+                </div>}
+              <p className="mt-3 text-xs text-slate-500">Financing details appear when the report identifies them separately.</p>
+            </> : <>
+              {cashComparison && <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 text-sm">
+                {cashComparison.opening && <>
+                  <dt>Cash · {cashComparison.opening.period}</dt><dd>{formatCashEvidence(cashComparison.opening.value, cashComparison.currency)}</dd>
+                </>}
+                <dt>Cash · {cashComparison.closing.period}</dt><dd>{formatCashEvidence(cashComparison.closing.value, cashComparison.currency)}</dd>
+                {cashComparison.opening && <>
+                  <dt>Change in cash</dt><dd>{formatCashEvidence(cashComparison.closing.value - cashComparison.opening.value, cashComparison.currency, true)}</dd>
+                </>}
+              </dl>}
+              <p className="mt-2 text-xs text-slate-500">{cashComparison
+                ? "The available records do not explain the full movement in cash."
+                : "A verified cash comparison is unavailable for this briefing."}</p>
+            </>}
+          </section>
 
           <section className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-6" aria-labelledby="questions-heading">
             <p id="questions-heading" className="text-xs font-bold uppercase tracking-[0.18em] text-slate-500">MANAGEMENT QUESTIONS</p>
