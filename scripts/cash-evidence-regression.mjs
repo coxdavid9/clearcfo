@@ -219,3 +219,72 @@ for (const [opening, closing, available] of [[0, 0, true], [null, 0, true], [12,
   assert.equal(result.cashComparison?.opening?.value ?? null, available ? opening : null);
 }
 console.log("PASS QuickBooks cash reconciliation, financing evidence, missing endpoints, and both Excel layouts");
+
+// A rejected report column must not reappear as a label-only fallback.
+const wrongEnd = structuredClone(balance);
+wrongEnd.Columns.Column[2].MetaData.find(meta => meta.Name === "EndDate").Value = "2026-08-15";
+assert.equal(qb(statement, wrongEnd).verifiedCashFlow, null);
+assert.equal(qb(statement, wrongEnd).cashComparison, null);
+const wrongOpening = structuredClone(balance);
+wrongOpening.Columns.Column[1].MetaData.find(meta => meta.Name === "EndDate").Value = "2026-07-15";
+assert.equal(qb(statement, wrongOpening).verifiedCashFlow, null);
+assert.equal(qb(statement, wrongOpening).cashComparison.opening, null);
+
+const duplicateFinancing = reconcile(report => {
+  report.Rows.Row[2].Rows.Row = [detail("Owner Draws", -10), detail("Owner Draws", -10), detail("Loan Proceeds", 2.5)];
+});
+assert.deepEqual(duplicateFinancing.financingDetails, []);
+const anonymousDuplicate = reconcile(report => {
+  report.Rows.Row[2].Rows.Row = [detail("Owner Draws", -10), detail("Owner Draws", -10), detail("Loan Proceeds", 2.5)];
+  for (const row of report.Rows.Row[2].Rows.Row) delete row.ColData[0].id;
+});
+assert.deepEqual(anonymousDuplicate.financingDetails, []);
+const reversedFinancing = reconcile(report => {
+  report.Rows.Row[2].Rows.Row = [detail("Owner Draws", 10), detail("Loan Proceeds", -25), detail("Loan Principal Repayments", -2.5)];
+});
+assert.deepEqual(reversedFinancing.financingDetails.map(line => line.label), ["Loan principal repayments"]);
+const offsettingFinancing = reconcile(report => {
+  report.Rows.Row[0].Summary.ColData[2].value = "12.65";
+  report.Rows.Row[2].Summary.ColData[2].value = "0";
+  report.Rows.Row[2].Rows.Row = [detail("Owner Draws", -20), detail("Loan Proceeds", 20)];
+});
+assert.deepEqual(offsettingFinancing.financingDetails.map(line => [line.label, line.value]), [["Owner draws", -20], ["Loan proceeds", 20]]);
+
+const excel = (cashRows, periods = ["Jul 2026", "Aug 2026"], balanceRows) => {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Metric", ...periods], ["Revenue", 100, 110], ...cashRows]), "P&L");
+  if (balanceRows) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Metric", ...periods], ...balanceRows]), "Balance Sheet");
+  return analyzeWorkbook(wb);
+};
+const assertNoCashPressure = result => {
+  assert.ok(!result.alerts.some(alert => /cash declined/i.test(alert)));
+  assert.ok(!result.drivers.some(driver => driver.id === "cash-pressure"));
+  assert.ok(Number.isNaN(result.cashChange));
+};
+for (const missing of [null, "", "N/A", "1,2"]) {
+  const result = excel([["Cash", 5000, missing]]);
+  assertNoCashPressure(result);
+  assert.equal(result.dataAvailability.cash, false);
+  assert.equal(JSON.parse(JSON.stringify(result)).cash, null);
+  assert.equal(result.trendSeries.find(series => series.name === "Cash Position")?.values.at(-1), null);
+}
+const noPrior = excel([["Cash", null, 5000]]);
+assertNoCashPressure(noPrior);
+assert.equal(noPrior.previousCash, undefined);
+assert.equal(noPrior.cash, 5000);
+assert.equal(excel([["Cash", 5000, 0]]).cashChange, -100, "A reported zero remains a real movement");
+for (const label of ["Total Cash Receipts", "Total Cash Payments", "Cash and Cash Equivalents Used"]) {
+  assert.equal(excel([[label, 5000, 4000]]).cashComparison, null);
+}
+assert.equal(excel([["Cash", 5000, 4000], ["Total Cash", 7000, 6000]]).cashComparison, null);
+assert.equal(excel([["Cash", 5000, 4000]], ["Aug 2026", "Jul 2026"]).cashComparison, null);
+assert.equal(excel([["Cash", 5000, 4000]], ["Jul 2026", "2026-07"]).cashComparison, null);
+assert.equal(excel([["Cash", 5000, 4000]], ["Jul 2026", "Unknown"]).cashComparison, null);
+const override = excel([["Cash", 5000, 0]], undefined, [["Cash", 4000, 4500]]);
+assert.equal(override.cash, 4500);
+assert.equal(override.cashChange, 12.5);
+assert.ok(!override.alerts.some(alert => /cash declined/i.test(alert)));
+const missingOverride = excel([["Cash", 5000, 0]], undefined, [["Cash", 4000, "N/A"]]);
+assertNoCashPressure(missingOverride);
+assert.equal(missingOverride.cashComparison, null);
+console.log("PASS: cash dates, authoritative Excel balances, and financing direction and uniqueness");

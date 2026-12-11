@@ -98,16 +98,19 @@ export function getActiveCompanyId(): Promise<string | null> {
 const EXCEL_CACHE_COMPANY_KEY = "clearcfo_excel_cache_company_id";
 const ANALYSIS_INPUT_COMPANY_KEY = "clearcfo_analysis_input_company_id";
 
-function ownedCache(companyId: string | null | undefined, stampKey: string, keys: string[]): boolean {
+function ownedCache(companyId: string | null | undefined, stampKey: string, keys: string[], requireExcelEvidence = false): boolean {
   try {
-    if (companyId && window.localStorage.getItem(stampKey) === companyId) return true;
+    if (companyId && window.localStorage.getItem(stampKey) === companyId) {
+      const briefing = JSON.parse(window.localStorage.getItem(keys[0]) ?? "null");
+      if ((!requireExcelEvidence && briefing?.source !== "upload") || briefing?.excelCashEvidenceVersion === 1) return true;
+    }
     for (const key of [...keys, stampKey]) window.localStorage.removeItem(key);
   } catch { /* Unavailable storage cannot verify ownership. */ }
   return false;
 }
 
 export function isExcelCacheUsable(companyId: string | null | undefined): boolean {
-  return ownedCache(companyId, EXCEL_CACHE_COMPANY_KEY, ["clearcfo_excel_briefing", "clearcfo_excel_uploaded_at"]);
+  return ownedCache(companyId, EXCEL_CACHE_COMPANY_KEY, ["clearcfo_excel_briefing", "clearcfo_excel_uploaded_at"], true);
 }
 
 export function isAnalysisInputUsable(companyId: string | null | undefined): boolean {

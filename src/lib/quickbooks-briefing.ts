@@ -1048,7 +1048,10 @@ function cashComparisonFromBalanceSheet(report: any, current: string, previous?:
     const matches = columns.flatMap((column: any, index: number) => index > 0 && column?.ColTitle?.trim() === period ? [index] : []);
     if (matches.length !== 1) return null;
     const month = monthDates(period);
-    if (requireDates && (!month || reportDateColumn(report, month.end) !== matches[0])) return null;
+    const metadata = columns[matches[0]]?.MetaData;
+    if (metadata != null && !Array.isArray(metadata)) return null;
+    const hasDateMetadata = metadata?.some((entry: any) => /^(StartDate|EndDate)$/.test(entry?.Name));
+    if ((requireDates || hasDateMetadata) && (!month || reportDateColumn(report, month.end) !== matches[0])) return null;
     const value = reportedAmount(totals[0].Summary.ColData[matches[0]]?.value);
     const deposits = undeposited.length ? reportedAmount(undeposited[0].ColData[matches[0]]?.value) : 0;
     return value === null || deposits === null ? null : { period, value: value + deposits };

@@ -11,12 +11,16 @@ assert.equal(values.has("clearcfo_excel_briefing"), false);
 assert.equal(values.has("clearcfo_excel_uploaded_at"), false);
 console.log("PASS: fresh account rejects and evicts unlabeled legacy Excel data");
 
-saveExcelBriefingCache(oldData, "2026-10-11", "business-a");
+saveExcelBriefingCache({ ...oldData, source: "upload", excelCashEvidenceVersion: 1 }, "2026-10-11", "business-a");
 assert.equal(isExcelCacheUsable("business-a"), true);
 assert.equal(isExcelCacheUsable("business-b"), false);
 assert.equal(values.has("clearcfo_excel_briefing"), false);
-saveExcelBriefingCache(oldData, "2026-10-11", "business-a");
+saveExcelBriefingCache({ ...oldData, source: "upload", excelCashEvidenceVersion: 1 }, "2026-10-11", "business-a");
 assert.equal(isExcelCacheUsable(null), false);
+saveExcelBriefingCache({ ...oldData, source: "upload" }, "2026-10-11", "business-a");
+assert.equal(isExcelCacheUsable("business-a"), false, "Legacy Excel cash evidence is stale even for the owning business");
+saveAnalysisInput({ ...oldData, source: "upload" }, "business-a");
+assert.equal(isAnalysisInputUsable("business-a"), false);
 console.log("PASS: Excel survives same-business reload; switches and unknown identity reject it");
 
 values.set("clearcfo_analysis_input", JSON.stringify(oldData));

@@ -108,6 +108,12 @@ assert.ok(qb.drivers.some(driver => driver.id === "operating-loss"));
 // Execute the real HTTP route with a deliberately unsafe model response.
 let sentInstructions;
 let providerEvidence;
+const storedLookups = [];
+const { getSyncedCompanyBriefing } = await import(dataUrl(compile(
+  (await read("../src/lib/company.ts")).replace(/^import .*;$/gm, ""),
+)));
+const storedBridge = { source: "QuickBooks CashFlow", opening: 100, closing: 105, movement: 5 };
+let storedBriefing = { source: "quickbooks", verifiedCashFlow: storedBridge, cashComparison: { closing: { period: "Aug 2026", value: 105 } } };
 const doubles = {
   applyEvidencePolicy,
   NextResponse: { json: (body, init) => Response.json(body, init) },
@@ -117,6 +123,7 @@ const doubles = {
   getSubscription: async () => ({ plan: "pro" }), hasAccess: () => true,
   requireBillingUser: async () => "test-user",
   getActiveCompany: async () => ({ id: "test-company" }),
+  getSyncedCompanyBriefing,
   resolveVerifiedAnalysisCompanyId: (activeId, requestedId) => !activeId || (requestedId != null && requestedId !== "" && requestedId !== activeId) ? null : activeId,
 };
 globalThis.__insightRoute = doubles;
@@ -129,9 +136,22 @@ const route = await import(dataUrl(compile(`const {${Object.keys(doubles).join("
 const originalFetch = globalThis.fetch;
 const originalKey = process.env.OPENAI_API_KEY;
 const originalSupabaseUrl = process.env.SUPABASE_URL;
-delete process.env.SUPABASE_URL;
+const originalServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+process.env.SUPABASE_URL = "https://sandbox.invalid";
+process.env.SUPABASE_SERVICE_ROLE_KEY = "test-only";
 process.env.OPENAI_API_KEY = "test-only";
-globalThis.fetch = async (_url, init) => {
+globalThis.fetch = async (url, init) => {
+  const target = new URL(url);
+  if (target.origin === "https://sandbox.invalid") {
+    if (target.pathname === "/rest/v1/excel_analyses") return new Response(null, { status: 201 });
+    assert.equal(target.pathname, "/rest/v1/synced_briefings");
+    assert.equal(init.cache, "no-store");
+    const company = target.searchParams.get("company_id");
+    assert.equal(company, "eq.test-company");
+    storedLookups.push(company.slice(3));
+    return Response.json(storedBriefing ? [{ briefing: storedBriefing }] : []);
+  }
+  assert.equal(target.origin, "https://api.openai.com");
   const request = JSON.parse(init.body);
   sentInstructions = request.instructions;
   providerEvidence = JSON.parse(request.input);
@@ -139,10 +159,11 @@ globalThis.fetch = async (_url, init) => {
 };
 try {
   const foreign = await route.POST(new Request("https://theclearcfo.com/api/cfo-analysis", {
-    method: "POST", body: JSON.stringify({ ...body, companyId: "another-customer-business" }),
+    method: "POST", body: JSON.stringify({ ...body, source: "quickbooks", companyId: "another-customer-business" }),
   }));
   assert.equal(foreign.status, 403);
   assert.equal(sentInstructions, undefined, "Denied company must not reach the AI provider");
+  assert.deepEqual(storedLookups, [], "Denied company must not load synced financial data");
   const response = await route.POST(new Request("https://theclearcfo.com/api/cfo-analysis", { method: "POST", body: JSON.stringify({ ...body, cashFlowBridge: { operatingCashFlow: 1 }, financialSnapshot: { ...body.financialSnapshot, cashFlow: { operatingCashFlow: 1 } } }) }));
   assert.equal(response.status, 200);
   assert.equal(providerEvidence.cashFlowBridge, undefined);
@@ -152,9 +173,34 @@ try {
   assert.match(payload.analysis.executiveSummary, /operating loss/);
   assert.match(sentInstructions, /estimatedImpact as null/);
   assert.match(sentInstructions, /Never call SKUs identified slow-moving/);
+  const request = data => route.POST(new Request("https://theclearcfo.com/api/cfo-analysis", {
+    method: "POST", body: JSON.stringify({ ...body, ...data }),
+  }));
+  const forged = { verifiedCashFlow: { opening: 0, closing: 1, movement: 900 }, cashComparison: { closing: { value: 999 } } };
+  assert.equal((await request({ ...forged, source: "quickbooks", companyId: "test-company" })).status, 200);
+  assert.deepEqual(storedLookups, ["test-company"]);
+  assert.deepEqual(providerEvidence.verifiedCashFlow, storedBridge);
+  assert.deepEqual(providerEvidence.cashComparison, storedBriefing.cashComparison);
+  assert.equal((await request({ ...forged, source: "quickbooks" })).status, 200);
+  assert.deepEqual(storedLookups, ["test-company"]);
+  assert.equal(providerEvidence.verifiedCashFlow, undefined);
+  assert.equal(providerEvidence.cashComparison, undefined);
+  assert.equal((await request({ ...forged, source: "upload", companyId: "test-company",
+    dataAvailability: { cash: false }, financialSnapshot: { cash: 0, cashChange: -100, verifiedCashFlow: forged.verifiedCashFlow },
+  })).status, 200);
+  assert.deepEqual(storedLookups, ["test-company"]);
+  assert.equal(providerEvidence.verifiedCashFlow, undefined);
+  assert.equal(providerEvidence.financialSnapshot.verifiedCashFlow, undefined);
+  assert.equal(providerEvidence.financialSnapshot.cash, undefined);
+  assert.equal(providerEvidence.financialSnapshot.cashChange, undefined);
+  assert.equal(providerEvidence.cashComparison, undefined);
+  storedBriefing = null;
+  assert.equal((await request({ ...forged, source: "quickbooks", companyId: "test-company" })).status, 200);
+  assert.equal(providerEvidence.verifiedCashFlow, undefined);
 } finally {
   globalThis.fetch = originalFetch;
   if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = originalSupabaseUrl;
+  if (originalServiceKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY; else process.env.SUPABASE_SERVICE_ROLE_KEY = originalServiceKey;
   if (originalKey === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = originalKey;
 }
 console.log("PASS: Actual Excel parser and AI route retain losses, reject unsupported savings and SKU claims, and preserve missing-data boundaries.");

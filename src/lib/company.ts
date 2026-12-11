@@ -40,6 +40,15 @@ async function supabaseRequest(path: string, init: RequestInit = {}) {
   });
 }
 
+export async function getSyncedCompanyBriefing(companyId: string) {
+  const response = await supabaseRequest(
+    `synced_briefings?company_id=eq.${encodeURIComponent(companyId)}&select=briefing,synced_at&limit=1`,
+  );
+  if (!response.ok) throw new Error(`Could not read synced briefing (${response.status}).`);
+  const rows = await response.json() as Array<{ briefing: unknown; synced_at: string }>;
+  return rows[0] ?? null;
+}
+
 async function currentUser() {
   const cookieStore = await cookies();
   const { AUTH_COOKIE } = getAuthCookieNames();

@@ -150,13 +150,17 @@ export function reconcileQuickBooksCashFlow(
   // Direct detail lines only. If the source nests or aggregates its lines, keep
   // the reconciled section total and leave the financing breakdown unavailable.
   let financingDetails: CashFlowLine[] = [];
-  if (financingSubtotal && financingSubtotal.value !== 0 && Array.isArray(detailRows) && detailRows.every(row => row?.type === "Data" && !row.Rows && !row.Summary)) {
+  if (financingSubtotal && Array.isArray(detailRows) && detailRows.every(row => row?.type === "Data" && !row.Rows && !row.Summary)) {
     const details = detailRows.map(row => reportLine(row, index));
+    const sourceKeys = details.map(line => line?.sourceId ? `id:${line.sourceId}` : `label:${line?.label.toLowerCase()}`);
     if (details.every((line): line is CashFlowLine => line !== null) &&
+        new Set(sourceKeys).size === sourceKeys.length &&
         total(details) === minorUnits(financingSubtotal.value)) {
       financingDetails = details.flatMap(line => {
         const label = financingLabels.get(line.label.toLowerCase());
-        return label ? [{ ...line, label }] : [];
+        const inflow = label === "Loan proceeds" || label === "Owner contributions";
+        const directionMatches = inflow ? line.value > 0 : line.value < 0;
+        return label && directionMatches ? [{ ...line, label }] : [];
       });
     }
   }

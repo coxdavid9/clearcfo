@@ -1,14 +1,7 @@
 import { NextResponse } from "next/server";
-import { getActiveCompany, requireCurrentCompanyUser } from "../../../../lib/company";
+import { getActiveCompany, getSyncedCompanyBriefing, requireCurrentCompanyUser } from "../../../../lib/company";
 
 export const runtime = "nodejs";
-
-function config() {
-  const url = process.env.SUPABASE_URL?.replace(/\/$/, "");
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) throw new Error("Supabase server configuration is missing.");
-  return { url, key };
-}
 
 export async function GET() {
   try {
@@ -21,21 +14,7 @@ export async function GET() {
       );
     }
 
-    const { url, key } = config();
-    const response = await fetch(
-      `${url}/rest/v1/synced_briefings?company_id=eq.${encodeURIComponent(company.id)}&select=briefing,synced_at&limit=1`,
-      {
-        headers: { apikey: key, Authorization: `Bearer ${key}` },
-        cache: "no-store",
-      },
-    );
-
-    if (!response.ok) {
-      throw new Error(`Could not read synced briefing (${response.status}).`);
-    }
-
-    const rows = await response.json() as Array<{ briefing: unknown; synced_at: string }>;
-    const row = rows[0];
+    const row = await getSyncedCompanyBriefing(company.id);
     if (!row) {
       return NextResponse.json(
         { error: "No synced briefing yet." },
