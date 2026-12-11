@@ -1078,6 +1078,16 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const revenue = pickSeries(pnlRows, [/^income$/, /^revenue$/, /^sales$/], [/^total income$/, /^total revenue$/, /^net revenue$/, /^total sales$/, /^net sales$/], pnlPeriods.length) || sumDataRows(pnlRows, [/revenue/, /^sales$/], pnlPeriods.length);
   const cogs = pickSeries(pnlRows, [/^cogs$/, /^costofgoodssold$/, /^costofsales$/, /^costofrevenue$/], [/^total cost of goods sold$/, /^cost of goods sold$/, /^cost of sales$/, /^cost of revenue$/], pnlPeriods.length) || Array.from({ length: pnlPeriods.length }, () => 0);
   const expenses = pickSeries(pnlRows, [/^expenses$/, /^operatingexpenses$/], [/^total operating expenses$/, /^operating expenses$/, /^total expenses$/, /^expenses$/], pnlPeriods.length) || sumDataRows(pnlRows, [/expense/], pnlPeriods.length);
+  const reportedNetRows = (Array.isArray(profitAndLoss?.Rows?.Row) ? profitAndLoss.Rows.Row : []).filter((row: any) =>
+    clean((row?.Summary?.ColData ?? row?.ColData)?.[0]?.value) === "net income");
+  const reportedNetCells = reportedNetRows.length === 1
+    ? reportedNetRows[0].Summary?.ColData ?? reportedNetRows[0].ColData
+    : null;
+  const reportedNetAt = (index: number) => {
+    if (index < 0 || pnlPeriods.indexOf(pnlPeriods[index]) !== pnlPeriods.lastIndexOf(pnlPeriods[index])) return null;
+    const label = profitAndLoss?.Columns?.Column?.[index + 1]?.ColTitle?.trim();
+    return label === pnlPeriods[index] ? reportedAmount(reportedNetCells?.[index + 1]?.value) : null;
+  };
   const netIncome = pickSeries(pnlRows, [/^netincome$/, /^netoperatingincome$/], [/^net income$/, /^net operating income$/], pnlPeriods.length);
   const grossProfit = pnlPeriods.map((_, index) => (revenue[index] || 0) - (cogs[index] || 0));
 
@@ -1270,6 +1280,9 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     inventory: currentInventory,
     inventoryChange,
     grossProfit: currentGrossProfit,
+    reportedNetIncome: { current: reportedNetAt(current), previous: reportedNetAt(previous) },
+    reportingCurrency: typeof currencyCode === "string" ? currencyCode : undefined,
+    snapshotAvailability: { revenue: Number.isFinite(activeRevenue[current]), grossMargin: currentRevenue !== 0 && Number.isFinite(activeGrossProfit[current]) },
     operatingIncome,
     operatingExpense: currentExpense,
     previousOperatingExpense: previousExpense,

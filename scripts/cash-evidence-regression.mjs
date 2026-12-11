@@ -288,3 +288,41 @@ const missingOverride = excel([["Cash", 5000, 0]], undefined, [["Cash", 4000, "N
 assertNoCashPressure(missingOverride);
 assert.equal(missingOverride.cashComparison, null);
 console.log("PASS: cash dates, authoritative Excel balances, and financing direction and uniqueness");
+
+const { buildWaterfall } = await import("../src/lib/briefing/waterfall.ts");
+const detailedFlow = reconcile(report => {
+  report.Rows.Row[0].Rows = { Row: [detail("Net Income", -1.25), detail("Adjustments", 31.4)] };
+});
+assert.deepEqual(detailedFlow.operatingDetails.map(({ label, value }) => [label, value]), [
+  ["Net income", -1.25], ["Operating adjustments", 31.4],
+]);
+assert.deepEqual(buildWaterfall(detailedFlow).map(({ label, value }) => [label, value]), [
+  ["Opening cash", 100], ["Net income", -1.25], ["Operating adjustments", 31.4],
+  ["Net cash from investing", -5.15], ["Owner draws", -10], ["Loan principal repayments", -12.5],
+  ["Loan proceeds", 5], ["Owner contributions", 2], ["Other net financing cash", -2], ["Closing cash", 107.5],
+]);
+assert.equal(buildWaterfall(detailedFlow).at(-2).end, 10750);
+assert.equal(buildWaterfall({ ...detailedFlow, closing: 108 }), null);
+const badDetails = reconcile(report => {
+  report.Rows.Row[0].Rows = { Row: [detail("Net Income", 0), detail("Adjustments", 1)] };
+});
+assert.equal(badDetails.operatingDetails, undefined);
+assert.equal(buildWaterfall(badDetails)[1].label, "Net cash from operations");
+assert.ok(buildWaterfall(buildSandbox(3).verifiedCashFlow).every(step => Number.isFinite(step.end)));
+
+const incomePnl = structuredClone(pnl);
+incomePnl.Rows.Row.push(section("NetOperatingIncome", 35, undefined, "20"));
+incomePnl.Rows.Row.push({ type: "Section", group: "NetIncome", Summary: { ColData: cells("Net Income", -5, "0") } });
+const briefing = buildQuickBooksBriefing(incomePnl, balance, "Fixture");
+assert.deepEqual(briefing.reportedNetIncome, { current: -5, previous: 0 });
+assert.notEqual(briefing.operatingIncome, briefing.reportedNetIncome.current);
+incomePnl.Rows.Row.at(-1).Summary.ColData[2].value = "";
+assert.equal(buildQuickBooksBriefing(incomePnl, balance, "Fixture").reportedNetIncome.current, null);
+
+const netWorkbook = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(netWorkbook, XLSX.utils.aoa_to_sheet([
+  ["Account", "Jul 2026", "Aug 2026"], ["Revenue", 500, 400],
+  ["COGS", 100, 100], ["Operating Income", 60, 10], ["Net Income", 0, "(23.45)"],
+]), "P&L");
+assert.deepEqual(analyzeWorkbook(netWorkbook).reportedNetIncome, { current: -23.45, previous: 0 });
+console.log("PASS: Waterfall steps reconcile and the snapshot uses reported net income");

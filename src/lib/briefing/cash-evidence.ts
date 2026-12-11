@@ -16,6 +16,7 @@ export type VerifiedCashFlow = {
   balanceSheetEndpoints?: boolean;
   movement: number;
   sections: CashFlowLine[];
+  operatingDetails?: CashFlowLine[];
   financingDetails: CashFlowLine[];
 };
 
@@ -144,6 +145,23 @@ export function reconcileQuickBooksCashFlow(
       minorUnits(opening) !== minorUnits(context.opening) ||
       minorUnits(closing) !== minorUnits(context.closing)) return null;
 
+  const operations = groupsByName.get("OperatingActivities");
+  const operatingRows = operations?.Rows?.Row ?? [];
+  const operatingSubtotal = sections.find(line => line.label === groups.OperatingActivities);
+  const operatingLines = operatingRows.map(row => reportLine(row, index));
+  const netIncomeLines = operatingLines.filter(line => /^net income$/i.test(line?.label ?? ""));
+  const adjustmentLines = operatingLines.filter(line =>
+    /^(?:total )?(?:adjustments(?: to reconcile net income to net cash (?:provided by|from) (?:operating activities|operations))?):?$/i.test(line?.label ?? ""));
+  const operatingDetails = operatingSubtotal && operatingLines.length === 2 &&
+    netIncomeLines.length === 1 && adjustmentLines.length === 1
+    ? [netIncomeLines[0], adjustmentLines[0]].filter((line): line is CashFlowLine => line !== null)
+    : [];
+  const reconciledOperatingDetails = operatingSubtotal && operatingDetails.length === 2 &&
+    operatingDetails.every(line => Number.isSafeInteger(minorUnits(line.value))) &&
+    total(operatingDetails) === minorUnits(operatingSubtotal.value)
+    ? operatingDetails.map((line, index) => ({ ...line, label: index === 0 ? "Net income" : "Operating adjustments" }))
+    : null;
+
   const financing = groupsByName.get("FinancingActivities");
   const financingSubtotal = financing && reportLine(financing, index);
   const detailRows = financing?.Rows?.Row;
@@ -166,5 +184,6 @@ export function reconcileQuickBooksCashFlow(
   }
   return { source: "QuickBooks CashFlow", start, end, currency, basis: header.ReportBasis ?? null,
     opening, closing, balanceSheetEndpoints: !groupsByName.has("CashBegin") || !groupsByName.has("CashEnd"),
-    movement: movement.value, sections, financingDetails };
+    movement: movement.value, sections, financingDetails,
+    ...(reconciledOperatingDetails ? { operatingDetails: reconciledOperatingDetails } : {}) };
 }

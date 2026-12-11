@@ -73,8 +73,11 @@ assert.equal(component.split(exactTakeaway).length - 1, 1, "The complete summary
 assert(component.includes("{demoMode ? demoTakeaway : deterministicAnalysis}"), "Demo takeaway must retain original paragraph.");
 assert(sampleSource.includes('observation: "Cash fell $16,000, from $58,000 to $42,000, while receivables grew by $15,000."'), "Attention card text must omit unsupported-causation line.");
 assert(component.includes('demoMode ? "What ClearCFO would tell you" : "AI Analysis"'), "Demo heading must be updated without changing live UI.");
-const exactDemoAnalysis = "Three signals point the same direction: sales grew, but the growth consumed cash instead of producing it. Inventory absorbed $32,000 and customers are holding another $15,000 in unpaid invoices, while gross margin slipped from 35% to 30% — so each new sales dollar is costing more to deliver. The decision this sets up: before ordering more stock, find out whether the inventory build is deliberate or drift, and tighten collections on the oldest receivables. Those two moves protect the cash balance without slowing sales.";
-assert(component.includes(exactDemoAnalysis), "Demo analysis copy must match supplied text exactly.");
+assert(!component.includes("Inventory absorbed"), "The demo should describe balances without attributing unsupported cash movements.");
+for (const heading of ["Financial snapshot", "Needs your attention", "What’s going well", "Your next steps", "Detailed financial analysis"]) {
+  assert(component.includes(heading), `Missing redesigned briefing section: ${heading}`);
+}
+assert.equal(data.reportedNetIncome, undefined, "Fictional operating income is not reported net profit.");
 assert(component.includes("Illustrative analysis based on fictional data. With QuickBooks connected or an Excel file uploaded, ClearCFO generates this from your numbers automatically."), "Demo analysis disclaimer must match exact replacement.");
 assert(!page.includes("Request a walkthrough") && !page.includes("Talk to ClearCFO about your business"), "Top contact CTA must be replaced with trial CTA, and contact demoted.");
 console.log("PASS: Demo trial conversion CTAs, real-layout copy, and one-time takeaway.");

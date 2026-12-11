@@ -29,6 +29,9 @@ export type BriefingData = {
   operatingExpense?: number;
   grossProfit?: number;
   operatingIncome?: number;
+  reportedNetIncome?: { current: number | null; previous: number | null };
+  reportingCurrency?: string;
+  snapshotAvailability?: { revenue: boolean; grossMargin: boolean };
   previousOperatingExpense?: number;
   attention: number;
   alerts: string[];
@@ -631,6 +634,14 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
     return Number.isFinite(parsed) ? (/^\(.*\)$/.test(raw) ? -Math.abs(parsed) : parsed) : undefined;
   };
   const valueIndex = labels.length ? currentIndex + 1 : 1;
+  const periodColumns = (rows[headerIndex] ?? []).flatMap((cell, index) =>
+    index > 0 && normalizeText(cell) && !/^total$/i.test(normalizeText(cell)) ? [index] : []);
+  const netIncomeRows = rows.filter(row => /^(net income|net profit|net loss|net profit \/ loss)$/i.test(normalizeText(row[0])));
+  const netIncomeAt = (column: number | undefined) => {
+    if (column === undefined || netIncomeRows.length !== 1) return null;
+    const raw = netIncomeRows[0][column];
+    return reportedAmount(typeof raw === "string" ? raw.trim().replace(/^(-?\(?)[\$]/, "$1") : raw);
+  };
   const reportedOperatingIncome = numericCell(operatingIncomeRow?.[valueIndex]);
   const reportedGrossProfit = numericCell(grossProfitRow?.[valueIndex]);
   const suppliedRevenue = numericCell(revenueRow?.[valueIndex]);
@@ -689,6 +700,13 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
     inventoryChange,
     operatingExpense: expense,
     grossProfit: suppliedGrossProfit,
+    reportedNetIncome: periodColumns.at(-1) === valueIndex
+      ? { current: netIncomeAt(valueIndex), previous: netIncomeAt(hasPreviousPeriod && periodColumns.at(-2) === valueIndex - 1 ? valueIndex - 1 : undefined) }
+      : undefined,
+    snapshotAvailability: {
+      revenue: suppliedRevenue !== undefined,
+      grossMargin: suppliedRevenue !== undefined && suppliedRevenue !== 0 && suppliedGrossProfit !== undefined,
+    },
     operatingIncome,
     previousOperatingExpense: previousExpense,
     attention: alerts.length,
