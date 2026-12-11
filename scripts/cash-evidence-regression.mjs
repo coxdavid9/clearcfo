@@ -23,13 +23,18 @@ const start = "2026-08-01";
 const end = "2026-08-31";
 const context = { start, end, opening: 100, closing: 107.5, currency: "USD", basis: "Accrual" };
 const header = { StartPeriod: "2026-07-01", EndPeriod: end, Currency: "USD", ReportBasis: "Accrual" };
-const column = (ColTitle, startDate, endDate) => ({ ColTitle, MetaData: [
+const column = (ColTitle, startDate, endDate) => ({ ColTitle, ColType: "Money", MetaData: [
   { Name: "StartDate", Value: startDate }, { Name: "EndDate", Value: endDate },
 ] });
 const columns = [{ ColTitle: "Account" }, column("Jul 2026", "2026-07-01", "2026-07-31"), column("Aug 2026", start, end), { ColTitle: "Total" }];
 const cells = (label, value, prior = "") => [{ value: label, id: label }, { value: prior }, { value: String(value) }];
+const sectionLabels = {
+  OperatingActivities: "Net cash provided by operating activities",
+  InvestingActivities: "Net cash used in investing activities",
+  FinancingActivities: "Net cash provided by (used in) financing activities",
+};
 const section = (group, value, detail, prior) => ({
-  type: "Section", group, Summary: { ColData: cells(group, value, prior) },
+  type: "Section", group, Summary: { ColData: cells(sectionLabels[group] ?? group, value, prior) },
   ...(detail ? { Rows: { Row: detail } } : {}),
 });
 const detail = (label, value) => ({ type: "Data", ColData: cells(label, value) });
@@ -40,7 +45,7 @@ const statement = { Header: { ...header, ReportName: "CashFlow" }, Columns: { Co
     detail("Owner Draws", -10), detail("Loan Principal Repayments", -12.5),
     detail("Loan Proceeds", 5), detail("Owner Contributions", 2), detail("Debt Payments", -2),
   ]),
-  section("NetCashIncrease", 7.5), section("CashBegin", 100), section("CashEnd", 107.5),
+  section("CashIncrease", 7.5), section("CashBegin", 100), section("CashEnd", 107.5),
 ] } };
 const reconcile = (change, args = context) => {
   const report = structuredClone(statement);
@@ -63,6 +68,12 @@ for (const invalid of [
   report => { report.Columns.Column.push(report.Columns.Column[2]); },
   report => { report.Columns.Column[2].MetaData[1].Value = "2026-08-29"; },
   report => { report.Header.Currency = "CAD"; },
+  report => { report.Header.Option = [{ Name: "NoReportData", Value: "true" }]; },
+  report => { report.Columns.Column[2].ColType = "Account"; },
+  // Intuit's published CashFlow example carries this label in OperatingActivities.Summary.
+  // Keep the numeric tie to show that reconciliation alone cannot verify the classification.
+  report => { report.Rows.Row[0].Summary.ColData[0].value = "Total Adjustments to reconcile Net Income to Net Cash provided by operations:"; },
+  report => { delete report.Header.ReportBasis; },
   report => { report.Header.ReportBasis = "Cash"; },
 ]) assert.equal(reconcile(invalid), null);
 assert.equal(reconcile(() => {}, { ...context, closing: 108 }), null);
@@ -100,6 +111,19 @@ const qb = (report, balanceSheet = balance) => buildQuickBooksBriefing(pnl, bala
 assert.equal(qb(statement).verifiedCashFlow.movement, 7.5);
 assert.equal(qb(null).verifiedCashFlow, null);
 assert.equal(qb(null).cashComparison.opening.value, 100);
+const unsupported = structuredClone(statement);
+unsupported.Rows.Row[0].Summary.ColData[0].value = "Total Adjustments to reconcile Net Income to Net Cash provided by operations:";
+assert.equal(qb(unsupported).verifiedCashFlow, null);
+assert.deepEqual(qb(unsupported).cashComparison, qb(null).cashComparison);
+const otherScope = structuredClone(balance);
+const cashEquivalentTotal = section("Cash", 109, [bank], "100");
+cashEquivalentTotal.Summary.ColData[0].value = "Total Cash and Cash Equivalents";
+otherScope.Rows.Row[0].Rows.Row[0] = cashEquivalentTotal;
+assert.equal(qb(statement, otherScope).verifiedCashFlow, null, "Matching bank-only balances do not override wider cash scope");
+assert.equal(qb(statement, otherScope).cashComparison.closing.value, 109);
+const ambiguousFinancing = structuredClone(statement);
+ambiguousFinancing.Rows.Row[2].Rows.Row = [detail("Opening Balance Equity", -17.5)];
+assert.deepEqual(qb(ambiguousFinancing).verifiedCashFlow.financingDetails, []);
 const noOpening = structuredClone(balance);
 noOpening.Rows.Row[0].Rows.Row[0].Summary.ColData[1].value = "";
 assert.equal(qb(statement, noOpening).verifiedCashFlow, null);

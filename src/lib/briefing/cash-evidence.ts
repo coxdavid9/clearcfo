@@ -71,7 +71,8 @@ export function reportDateColumn(report: any, end: string, start?: string): numb
   const columns = report?.Columns?.Column;
   if (!Array.isArray(columns)) return null;
   const matches = columns.flatMap((column, index) => {
-    if (index === 0 || /^total$/i.test(column?.ColTitle?.trim() ?? "")) return [];
+    if (index === 0 || (column?.ColType && column.ColType !== "Money") ||
+        /^total$/i.test(column?.ColTitle?.trim() ?? "")) return [];
     const metadata = Array.isArray(column?.MetaData) ? column.MetaData : [];
     const starts = metadata.filter((entry: any) => entry?.Name === "StartDate");
     const ends = metadata.filter((entry: any) => entry?.Name === "EndDate");
@@ -87,6 +88,8 @@ export function reconcileQuickBooksCashFlow(
 ): VerifiedCashFlow | null {
   const { start, end, currency, basis } = context;
   const header = report?.Header;
+  const options = Array.isArray(header?.Option) ? header.Option : [];
+  if (options.some((option: any) => option?.Name === "NoReportData" && option.Value === "true")) return null;
   if (header?.ReportName !== "CashFlow" || header.Currency !== currency ||
       !["Accrual", "Cash"].includes(basis) || header.ReportBasis !== basis ||
       !(header.StartPeriod <= start && header.EndPeriod >= end)) return null;
@@ -109,6 +112,12 @@ export function reconcileQuickBooksCashFlow(
   for (const [group, label] of Object.entries(groups)) {
     const section = pick(group);
     if (!section) return null;
+    // Intuit's older CashFlow example places an adjustments subtotal in the
+    // operating section Summary. Only label a subtotal as net cash when the
+    // source explicitly describes it that way.
+    const activity = group.replace("Activities", "").toLowerCase();
+    const netCashLabel = new RegExp(`^net cash (?:provided by|used in|from)(?: used in)? ${activity} activities$`);
+    if (!netCashLabel.test(section.label.toLowerCase().replace(/[()]/g, "").replace(/\s+/g, " "))) return null;
     sections.push({ ...section, label });
   }
   const total = (lines: CashFlowLine[]) => lines.reduce((sum, line) => sum + minorUnits(line.value), 0);

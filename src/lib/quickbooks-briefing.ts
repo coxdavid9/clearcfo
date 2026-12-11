@@ -1027,10 +1027,16 @@ function cashComparisonFromBalanceSheet(report: any, current: string, previous?:
   const collectSections = (rows: any[]): any[] => rows.flatMap(row =>
     row?.Summary ? [row, ...collectSections(row?.Rows?.Row ?? [])] : collectSections(row?.Rows?.Row ?? []));
   const rows = collectSections(report?.Rows?.Row ?? []);
-  const totals = rows.filter((row: any) => {
+  const cashTotals = rows.filter((row: any) => {
     const label = clean(row?.Summary?.ColData?.[0]?.value);
-    return /^(total cash and cash equivalents|total bank accounts|total cash and bank|total cash)$/.test(label);
+    return /^total cash( and cash equivalents| and bank)?$/.test(label);
   });
+  const bankTotals = rows.filter((row: any) =>
+    clean(row?.Summary?.ColData?.[0]?.value) === "total bank accounts" &&
+    (!requireDates || row.group === "BankAccounts"));
+  // Use the reported cash subtotal when present. A nested bank subtotal
+  // can overlap it, so never add the two or sum account names here.
+  const totals = cashTotals.length ? cashTotals : bankTotals;
   if (totals.length !== 1) return null;
   const point = (period?: string) => {
     if (!period) return null;
