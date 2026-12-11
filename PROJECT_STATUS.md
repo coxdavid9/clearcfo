@@ -1,21 +1,17 @@
 # ClearCFO Project Status
 
-Last verified from repository: 2026-10-02
+Last verified: 2026-12-11 from GitHub and Render.
 
-## Current state
-ClearCFO is an active Next.js financial-intelligence product with Excel analysis, deterministic financial reasoning, optional AI CFO analysis, authentication/company infrastructure, QuickBooks-related code, security regression coverage, and production deployment configuration. The README roadmap is historical and should not be treated as the current remaining-work list.
+## Current development
 
-## Recently completed
-- PR #175 corrected expense management-question driver wording to describe the largest period-over-period expense movement.
-- PR #174 corrected cash-insight direction for matching net losses and refreshed the security baseline.
-- PR #173 added the step-one duplicate-email check/backstop for signup.
-- Recent dependency/security work upgraded Next.js and patched vulnerable dependency ranges while preserving the production clean-install build.
+- [PR #207](https://github.com/coxdavid9/clearcfo/pull/207) merged as `ef50ab0` and is [live on Render](https://dashboard.render.com/web/srv-dae5rn7qj5pc73acl2g0/deploys/dep-dce2vso473hc739ea32g). It reconciles QuickBooks cash-flow evidence, distinguishes missing Excel cash from reported zero, and limits AI evidence to supported amounts. [Financial-engine CI](https://github.com/coxdavid9/clearcfo/actions/runs/48833654907) passed on PR head `34cff56b49715b48daad1223706eeca1e584e2c2`. Signed-in production smoke tests with QuickBooks and Excel remain unverified.
+- [Issue #206](https://github.com/coxdavid9/clearcfo/issues/206) is the authoritative scope for the briefing. The next workstream is the visual redesign, followed by the reconciled fictional demo and fixture validation. The deployed cash fix completes the first workstream. The redesigned page and demo remain pending.
+- [Brand and product guides](docs/brand/README.md) are on main via [PR #204](https://github.com/coxdavid9/clearcfo/pull/204). The 14-day no-card standard trial and separate promo redemption merged in [#202](https://github.com/coxdavid9/clearcfo/pull/202) and [#203](https://github.com/coxdavid9/clearcfo/pull/203).
+- [Backup PR #182](https://github.com/coxdavid9/clearcfo/pull/182) remains open. A successful operational backup and restore drill remain unverified.
 
-## Verified quality / tests
-The repository has dedicated security, reasoning, trend, alert, due-date, email, auth-signup, and Excel-header regression scripts. The README documents the deterministic reasoning architecture and its test baseline.
+## Next verification
 
-## Open work / next milestones
-No open GitHub issue or PR currently records the remaining launch work. Before selecting a feature from old notes, refresh this file from the current launch checklist and production behavior. The next useful project action is therefore: **audit launch readiness against the live product and record each remaining blocker here as a concrete unchecked item or GitHub issue.**
+1. Smoke-test the deployed cash changes with an authorized QuickBooks test company and a representative Excel upload.
+2. Use #206 for the redesign scope and acceptance criteria. Independently review the exact PR head, CI, and desktop and mobile behavior before any authorized merge. Verify the deployment and demo after release.
 
-## Source-of-truth rule
-Jarvis should use this file plus live PR/issue/CI state for productive-work recommendations. Merged PRs are completed work. Do not resurrect the README roadmap or old chat notes as unfinished work unless current code/live testing confirms them.
+Use this file alongside current GitHub PRs, issues, CI and Render evidence. The README roadmap is historical. This development review did not reassess business launch readiness.
