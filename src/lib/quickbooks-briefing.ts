@@ -1154,7 +1154,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const verifiedCashFlow = month && priorMonth?.end === month.priorEnd && datedCash?.opening &&
     reportDateColumn(profitAndLoss, month.end, month.start) !== null &&
     month.end <= new Date().toISOString().slice(0, 10) &&
-    typeof currencyCode === "string" && cashComparison.currency === currencyCode &&
+    typeof currencyCode === "string" && datedCash.currency === currencyCode &&
     balanceSheet?.Header?.ReportBasis === basis
     ? reconcileQuickBooksCashFlow(detailReports.cashFlowStatement, {
       start: month.start, end: month.end, currency: currencyCode, basis,
