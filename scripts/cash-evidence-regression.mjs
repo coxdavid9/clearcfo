@@ -70,6 +70,8 @@ for (const invalid of [
   report => { report.Header.Currency = "CAD"; },
   report => { report.Header.Option = [{ Name: "NoReportData", Value: "true" }]; },
   report => { report.Columns.Column[2].ColType = "Account"; },
+  report => { report.Columns.Column[2].ColTitle = 42; },
+  report => { report.Rows.Row[0].Summary.ColData[0].value = 42; },
   // Intuit's published CashFlow example carries this label in OperatingActivities.Summary.
   // Keep the numeric tie to show that reconciliation alone cannot verify the classification.
   report => { report.Rows.Row[0].Summary.ColData[0].value = "Total Adjustments to reconcile Net Income to Net Cash provided by operations:"; },

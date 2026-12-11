@@ -55,11 +55,12 @@ type ReportRow = {
 
 function reportLine(row: ReportRow, index: number): CashFlowLine | null {
   const cells = row.Summary?.ColData ?? row.ColData;
-  const label = cells?.[0]?.value?.trim();
+  const rawLabel = cells?.[0]?.value;
+  const label = typeof rawLabel === "string" ? rawLabel.trim() : "";
   const value = reportedAmount(cells?.[index]?.value);
   if (!label || value === null) return null;
   const sourceId = cells?.[0]?.id;
-  return { label, value, ...(sourceId ? { sourceId } : {}) };
+  return { label, value, ...(typeof sourceId === "string" && sourceId ? { sourceId } : {}) };
 }
 
 function currencyPrecision(code: string): number | null {
@@ -71,8 +72,9 @@ export function reportDateColumn(report: any, end: string, start?: string): numb
   const columns = report?.Columns?.Column;
   if (!Array.isArray(columns)) return null;
   const matches = columns.flatMap((column, index) => {
+    const title = column?.ColTitle;
     if (index === 0 || (column?.ColType && column.ColType !== "Money") ||
-        /^total$/i.test(column?.ColTitle?.trim() ?? "")) return [];
+        (title != null && (typeof title !== "string" || /^total$/i.test(title.trim())))) return [];
     const metadata = Array.isArray(column?.MetaData) ? column.MetaData : [];
     const starts = metadata.filter((entry: any) => entry?.Name === "StartDate");
     const ends = metadata.filter((entry: any) => entry?.Name === "EndDate");
