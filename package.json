@@ -39,7 +39,8 @@
     "source-map-js": "1.2.2",
     "@next/eslint-plugin-next": {
       "fast-glob": "file:../../../vendor/next-root-glob"
-    }
+    },
+    "cross-spawn": "7.1.2"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
