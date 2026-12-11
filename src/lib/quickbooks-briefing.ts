@@ -5,7 +5,7 @@ import { currency, formatPoints } from "./briefing/engine";
 import { detectCashSqueeze, detectMarginErosion, type EmergingConstraint } from "./briefing/emerging-constraints";
 
 type Series = { name: string; values: (number | null)[]; periods: string[] };
-type ReportNode = { label: string; values: number[]; group: string; type: string };
+type ReportNode = { label: string; values: number[]; cells: unknown[]; group: string; type: string };
 
 function clean(value: unknown): string {
   return String(value ?? "").trim().toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]+/g, " ").trim();
@@ -36,15 +36,15 @@ function collectRows(node: any, periodCount: number, output: ReportNode[] = []):
   const type = String(node.type || "");
   if (node.Summary?.ColData) {
     const label = labelFromCells(node.Summary.ColData);
-    if (label) output.push({ label, values: valuesFromCells(node.Summary.ColData, periodCount), group, type });
+    if (label) output.push({ label, values: valuesFromCells(node.Summary.ColData, periodCount), cells: node.Summary.ColData.slice(1).map((cell: any) => cell?.value), group, type });
   }
   if (node.ColData) {
     const label = labelFromCells(node.ColData);
-    if (label) output.push({ label, values: valuesFromCells(node.ColData, periodCount), group, type });
+    if (label) output.push({ label, values: valuesFromCells(node.ColData, periodCount), cells: node.ColData.slice(1).map((cell: any) => cell?.value), group, type });
   }
   if (node.Header?.ColData) {
     const label = labelFromCells(node.Header.ColData);
-    if (label) output.push({ label, values: valuesFromCells(node.Header.ColData, periodCount), group, type: "Header" });
+    if (label) output.push({ label, values: valuesFromCells(node.Header.ColData, periodCount), cells: node.Header.ColData.slice(1).map((cell: any) => cell?.value), group, type: "Header" });
   }
   if (node.Rows) collectRows(node.Rows, periodCount, output);
   if (Array.isArray(node.Row)) for (const row of node.Row) collectRows(row, periodCount, output);
@@ -245,9 +245,12 @@ function findAnyByLabel(rows: ReportNode[], patterns: RegExp[]): ReportNode | nu
   return rows.find((row) => patterns.some((pattern) => pattern.test(clean(row.label))) && row.values.some((value) => value !== 0)) || null;
 }
 
+function pickSeriesRow(rows: ReportNode[], groupPatterns: RegExp[], labelPatterns: RegExp[]): ReportNode | null {
+  return findSectionByGroup(rows, groupPatterns) || findSectionByLabel(rows, labelPatterns) || findAnyByLabel(rows, labelPatterns);
+}
+
 function pickSeries(rows: ReportNode[], groupPatterns: RegExp[], labelPatterns: RegExp[], length: number): number[] | null {
-  const row = findSectionByGroup(rows, groupPatterns) || findSectionByLabel(rows, labelPatterns) || findAnyByLabel(rows, labelPatterns);
-  return row ? row.values.slice(0, length) : null;
+  return pickSeriesRow(rows, groupPatterns, labelPatterns)?.values.slice(0, length) ?? null;
 }
 
 function sumDataRows(rows: ReportNode[], patterns: RegExp[], length: number): number[] {
@@ -1001,7 +1004,7 @@ function buildManagementQuestions(
   } else if (context.cashChange < 0) {
     questions.push({
       category: "Cash",
-      question: `Cash declined from ${currency.format(context.previousCash)} to ${currency.format(context.currentCash)} (${formatPercent(context.cashChange)}). How much of the decline came from receivables, inventory, payables, debt, capital spending, or owner distributions?`,
+      question: `Cash declined from ${currency.format(context.previousCash)} in ${pnlPeriods.at(-2) ?? "the comparison period"} to ${currency.format(context.currentCash)} in ${pnlPeriods.at(-1) ?? "the reporting period"} (${formatPercent(context.cashChange)}). How much of the decline came from receivables, inventory, payables, debt, capital spending, or owner distributions?`,
     });
   }
 
@@ -1075,8 +1078,24 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const pnlRows = collectRows(profitAndLoss?.Rows, pnlPeriods.length);
   if (!pnlPeriods.length) throw new Error("ClearCFO received a QuickBooks P&L report, but no reporting periods were returned.");
 
-  const revenue = pickSeries(pnlRows, [/^income$/, /^revenue$/, /^sales$/], [/^total income$/, /^total revenue$/, /^net revenue$/, /^total sales$/, /^net sales$/], pnlPeriods.length) || sumDataRows(pnlRows, [/revenue/, /^sales$/], pnlPeriods.length);
-  const cogs = pickSeries(pnlRows, [/^cogs$/, /^costofgoodssold$/, /^costofsales$/, /^costofrevenue$/], [/^total cost of goods sold$/, /^cost of goods sold$/, /^cost of sales$/, /^cost of revenue$/], pnlPeriods.length) || Array.from({ length: pnlPeriods.length }, () => 0);
+  const revenueGroups = [/^income$/, /^revenue$/, /^sales$/];
+  const revenueLabels = [/^total income$/, /^total revenue$/, /^net revenue$/, /^total sales$/, /^net sales$/];
+  const revenueRow = pickSeriesRow(pnlRows, revenueGroups, revenueLabels);
+  const revenueFallback = [/revenue/, /^sales$/];
+  const revenue = revenueRow?.values ?? sumDataRows(pnlRows, revenueFallback, pnlPeriods.length);
+  const cogsGroups = [/^cogs$/, /^costofgoodssold$/, /^costofsales$/, /^costofrevenue$/];
+  const cogsLabels = [/^total cost of goods sold$/, /^cost of goods sold$/, /^cost of sales$/, /^cost of revenue$/];
+  const cogsRow = pickSeriesRow(pnlRows, cogsGroups, cogsLabels);
+  const cogs = cogsRow?.values ?? Array.from({ length: pnlPeriods.length }, () => 0);
+  const hasReportedRevenue = (index: number) => {
+    if (index < 0) return false;
+    if (revenueRow) return reportedAmount(revenueRow.cells[index]) !== null;
+    const detailRows = pnlRows.filter(row => row.type === "Data" && revenueFallback.some(pattern => pattern.test(clean(row.label))));
+    const total = pnlRows.find(row => row.type === "Section" && revenueLabels.some(pattern => pattern.test(clean(row.label))));
+    const amounts = (total ? [total] : detailRows).map(row => reportedAmount(row.cells[index]));
+    return amounts.length > 0 && amounts.every(amount => amount !== null) &&
+      amounts.reduce<number>((sum, amount) => sum + (amount ?? 0), 0) === revenue[index];
+  };
   const expenses = pickSeries(pnlRows, [/^expenses$/, /^operatingexpenses$/], [/^total operating expenses$/, /^operating expenses$/, /^total expenses$/, /^expenses$/], pnlPeriods.length) || sumDataRows(pnlRows, [/expense/], pnlPeriods.length);
   const reportedNetRows = (Array.isArray(profitAndLoss?.Rows?.Row) ? profitAndLoss.Rows.Row : []).filter((row: any) =>
     clean((row?.Summary?.ColData ?? row?.ColData)?.[0]?.value) === "net income");
@@ -1282,7 +1301,12 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     grossProfit: currentGrossProfit,
     reportedNetIncome: { current: reportedNetAt(current), previous: reportedNetAt(previous) },
     reportingCurrency: typeof currencyCode === "string" ? currencyCode : undefined,
-    snapshotAvailability: { revenue: Number.isFinite(activeRevenue[current]), grossMargin: currentRevenue !== 0 && Number.isFinite(activeGrossProfit[current]) },
+    snapshotAvailability: {
+      revenue: hasReportedRevenue(current),
+      revenueComparison: hasReportedRevenue(previous),
+      grossMargin: hasReportedRevenue(current) && currentRevenue !== 0 && (!cogsRow || reportedAmount(cogsRow.cells[current]) !== null),
+      grossMarginComparison: hasReportedRevenue(previous) && previousRevenue !== 0 && (!cogsRow || reportedAmount(cogsRow.cells[previous]) !== null),
+    },
     operatingIncome,
     operatingExpense: currentExpense,
     previousOperatingExpense: previousExpense,

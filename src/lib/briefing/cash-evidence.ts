@@ -152,11 +152,9 @@ export function reconcileQuickBooksCashFlow(
   const netIncomeLines = operatingLines.filter(line => /^net income$/i.test(line?.label ?? ""));
   const adjustmentLines = operatingLines.filter(line =>
     /^(?:total )?(?:adjustments(?: to reconcile net income to net cash (?:provided by|from) (?:operating activities|operations))?):?$/i.test(line?.label ?? ""));
-  const operatingDetails = operatingSubtotal && operatingLines.length === 2 &&
-    netIncomeLines.length === 1 && adjustmentLines.length === 1
-    ? [netIncomeLines[0], adjustmentLines[0]].filter((line): line is CashFlowLine => line !== null)
-    : [];
-  const reconciledOperatingDetails = operatingSubtotal && operatingDetails.length === 2 &&
+  const operatingDetails = [...netIncomeLines, ...adjustmentLines].filter((line): line is CashFlowLine => line !== null);
+  const reconciledOperatingDetails = operatingSubtotal && netIncomeLines.length === 1 &&
+    adjustmentLines.length <= 1 && operatingDetails.length === operatingLines.length &&
     operatingDetails.every(line => Number.isSafeInteger(minorUnits(line.value))) &&
     total(operatingDetails) === minorUnits(operatingSubtotal.value)
     ? operatingDetails.map((line, index) => ({ ...line, label: index === 0 ? "Net income" : "Operating adjustments" }))

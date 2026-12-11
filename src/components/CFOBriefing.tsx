@@ -588,11 +588,13 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
   const revenueAvailable = Number.isFinite(data.revenue) && data.snapshotAvailability?.revenue !== false;
   const marginAvailable = revenueAvailable && data.revenue !== 0 && Number.isFinite(data.grossMargin) &&
     data.snapshotAvailability?.grossMargin !== false;
+  const revenueComparable = revenueAvailable && Boolean(comparisonPeriod) && data.snapshotAvailability?.revenueComparison !== false;
+  const marginComparable = marginAvailable && Boolean(comparisonPeriod) && data.snapshotAvailability?.grossMarginComparison !== false;
   const snapshot = [
     { key: "revenue", label: "Revenue", value: revenueAvailable ? money(data.revenue) : "Unavailable",
-      delta: revenueAvailable && Number.isFinite(data.revenueChange) && comparisonPeriod ? displayChange(data.revenueChange) : null },
+      delta: revenueComparable && Number.isFinite(data.revenueChange) ? displayChange(data.revenueChange) : null },
     { key: "margin", label: "Gross margin", value: marginAvailable ? formatPercentValue(data.grossMargin) : "Unavailable",
-      delta: marginAvailable && Number.isFinite(data.marginChange) && comparisonPeriod ? `${data.marginChange > 0 ? "+" : ""}${Number(data.marginChange.toFixed(1))} percentage points` : null },
+      delta: marginComparable && Number.isFinite(data.marginChange) ? `${data.marginChange > 0 ? "+" : ""}${Number(data.marginChange.toFixed(1))} percentage points` : null },
     { key: null, label: "Net profit", value: netProfit == null ? "Unavailable" : money(netProfit),
       delta: netProfit != null && previousProfit != null && comparisonPeriod ? money(netProfit - previousProfit, true) : null },
     { key: "cash", label: "Cash balance",
@@ -629,9 +631,9 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
   const visibleAttention = showAllAttention ? attentionCandidates : attentionCandidates.slice(0, 3);
   const nextSteps = [...new Set(attentionCandidates.map(item => item.action))].slice(0, 3);
   const positiveDevelopments = [
-    revenueAvailable && comparisonPeriod && data.revenueChange >= 5
+    revenueComparable && data.revenueChange >= 5
       ? `Revenue grew ${formatPercentValue(data.revenueChange)} versus ${comparisonPeriod}.` : null,
-    marginAvailable && comparisonPeriod && data.marginChange >= 2 && !marginBaseline && !zeroCogsNote
+    marginComparable && data.marginChange >= 2 && !marginBaseline && !zeroCogsNote
       ? `Gross margin improved ${data.marginChange.toFixed(1)} percentage points versus ${comparisonPeriod}.` : null,
     netProfit != null && previousProfit != null && comparisonPeriod && previousProfit <= 0 && netProfit > 0
       ? `Net profit reached ${money(netProfit)} after ${comparisonPeriod} closed at ${money(previousProfit)}.` : null,
@@ -834,7 +836,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
           <section className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-6" aria-labelledby="questions-heading">
             <p id="questions-heading" className="text-xs font-bold uppercase tracking-[0.18em] text-slate-500">MANAGEMENT QUESTIONS</p>
             <p className="mt-1 text-xs text-slate-500">{demoMode ? "Examples based on fictional data. The real service builds these questions from uploaded or connected records." : liveSource === "upload" ? "Questions generated from your uploaded financial data." : "Questions generated from the financial data ClearCFO received from QuickBooks."}</p>
-            <div className="mt-4 space-y-3">{(data.managementQuestions?.length ? data.managementQuestions : deterministicManagementQuestions).map((item, index) => <div key={`mq-${item.category}-${index}`} className="rounded-xl border border-slate-200 bg-white p-4 text-sm leading-6 text-slate-700"><span className="font-semibold text-slate-900">{item.category}:</span> {item.question}{item.category === "Cash" && comparisonPeriod && reportingPeriod && <span className="mt-1 block text-xs text-slate-600">Briefing comparison · {comparisonPeriod} to {reportingPeriod}</span>}</div>)}</div>
+            <div className="mt-4 space-y-3">{(data.managementQuestions?.length ? data.managementQuestions : deterministicManagementQuestions).map((item, index) => <div key={`mq-${item.category}-${index}`} className="rounded-xl border border-slate-200 bg-white p-4 text-sm leading-6 text-slate-700"><span className="font-semibold text-slate-900">{item.category}:</span> {item.question}</div>)}</div>
           </section>
 
           <section className="mt-6 flex flex-col gap-5 rounded-2xl border border-slate-200 bg-white p-6 sm:p-7">

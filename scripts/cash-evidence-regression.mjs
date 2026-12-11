@@ -303,6 +303,7 @@ assert.deepEqual(buildWaterfall(detailedFlow).map(({ label, value }) => [label, 
 ]);
 assert.equal(buildWaterfall(detailedFlow).at(-2).end, 10750);
 assert.equal(buildWaterfall({ ...detailedFlow, closing: 108 }), null);
+assert.equal(buildWaterfall({ ...detailedFlow, movement: 8 }), null);
 const badDetails = reconcile(report => {
   report.Rows.Row[0].Rows = { Row: [detail("Net Income", 0), detail("Adjustments", 1)] };
 });
@@ -318,6 +319,11 @@ assert.deepEqual(briefing.reportedNetIncome, { current: -5, previous: 0 });
 assert.notEqual(briefing.operatingIncome, briefing.reportedNetIncome.current);
 incomePnl.Rows.Row.at(-1).Summary.ColData[2].value = "";
 assert.equal(buildQuickBooksBriefing(incomePnl, balance, "Fixture").reportedNetIncome.current, null);
+incomePnl.Rows.Row[0].Summary.ColData[2].value = "";
+const missingRevenue = buildQuickBooksBriefing(incomePnl, balance, "Fixture");
+assert.equal(missingRevenue.snapshotAvailability.revenue, false);
+assert.equal(missingRevenue.snapshotAvailability.revenueComparison, true);
+assert.equal(missingRevenue.snapshotAvailability.grossMargin, false);
 
 const netWorkbook = XLSX.utils.book_new();
 XLSX.utils.book_append_sheet(netWorkbook, XLSX.utils.aoa_to_sheet([

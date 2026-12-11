@@ -15,7 +15,7 @@ function CashWaterfall({ flow, steps }: { flow: VerifiedCashFlow; steps: NonNull
   const y = (value: number) => 6 + 88 * (max - value) / (max - min || 1);
   return (
     <>
-      <p className="mt-1 text-sm text-slate-600">{flow.start} to {flow.end} · {flow.currency}{flow.basis ? ` · ${flow.basis} basis` : ""}</p>
+      <p className="mt-1 text-sm text-slate-600">{flow.start} to {flow.end} · QuickBooks · {flow.currency}{flow.basis ? ` · ${flow.basis} basis` : ""}</p>
       <figure className="mt-4">
         <svg aria-hidden="true" className="hidden h-36 w-full xl:block" viewBox={`0 0 ${steps.length * 48} 100`} preserveAspectRatio="none">
           <line x1="0" x2={steps.length * 48} y1={y(0)} y2={y(0)} stroke="#94a3b8" strokeWidth="0.7" />
@@ -33,8 +33,8 @@ function CashWaterfall({ flow, steps }: { flow: VerifiedCashFlow; steps: NonNull
         <dl className="text-sm tabular-nums xl:grid xl:gap-1 xl:text-center xl:text-xs" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
           {steps.map(step => (
             <div key={step.label} className="flex items-baseline justify-between gap-3 border-b border-slate-100 py-2 xl:block xl:border-0">
-              <dt className="text-slate-700">{step.label}</dt>
-              <dd className="shrink-0 font-semibold text-slate-900">{formatCashEvidence(step.value, flow.currency, !step.total)}</dd>
+              <dt className="min-w-0 break-words text-slate-700">{step.label}</dt>
+              <dd className="shrink-0 break-words font-semibold text-slate-900">{formatCashEvidence(step.value, flow.currency, !step.total)}</dd>
             </div>
           ))}
         </dl>

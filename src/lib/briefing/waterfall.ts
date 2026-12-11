@@ -30,7 +30,8 @@ export function buildWaterfall(flow: VerifiedCashFlow) {
     balance += movement;
     return { label: line.label, value: movement / scale, start, end: balance, total: false };
   });
-  if (balance !== closing || ![opening, closing, ...steps.map(step => step.end)].every(Number.isSafeInteger)) return null;
+  if (balance !== closing || closing - opening !== units(flow.movement) ||
+      ![opening, closing, ...steps.map(step => step.end)].every(Number.isSafeInteger)) return null;
 
   return [
     { label: "Opening cash", value: opening / scale, start: 0, end: opening, total: true },

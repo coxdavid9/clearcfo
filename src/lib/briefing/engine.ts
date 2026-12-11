@@ -31,7 +31,7 @@ export type BriefingData = {
   operatingIncome?: number;
   reportedNetIncome?: { current: number | null; previous: number | null };
   reportingCurrency?: string;
-  snapshotAvailability?: { revenue: boolean; grossMargin: boolean };
+  snapshotAvailability?: { revenue: boolean; revenueComparison: boolean; grossMargin: boolean; grossMarginComparison: boolean };
   previousOperatingExpense?: number;
   attention: number;
   alerts: string[];
@@ -642,6 +642,10 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
     const raw = netIncomeRows[0][column];
     return reportedAmount(typeof raw === "string" ? raw.trim().replace(/^(-?\(?)[\$]/, "$1") : raw);
   };
+  const priorColumnIsAligned = hasPreviousPeriod && periodColumns.at(-2) === valueIndex - 1;
+  const comparisonRevenue = priorColumnIsAligned ? numericCell(revenueRow?.[valueIndex - 1]) : undefined;
+  const comparisonGrossProfit = priorColumnIsAligned ? numericCell(grossProfitRow?.[valueIndex - 1]) : undefined;
+  const comparisonCogs = priorColumnIsAligned ? numericCell(cogsRow?.[valueIndex - 1]) : undefined;
   const reportedOperatingIncome = numericCell(operatingIncomeRow?.[valueIndex]);
   const reportedGrossProfit = numericCell(grossProfitRow?.[valueIndex]);
   const suppliedRevenue = numericCell(revenueRow?.[valueIndex]);
@@ -701,11 +705,14 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
     operatingExpense: expense,
     grossProfit: suppliedGrossProfit,
     reportedNetIncome: periodColumns.at(-1) === valueIndex
-      ? { current: netIncomeAt(valueIndex), previous: netIncomeAt(hasPreviousPeriod && periodColumns.at(-2) === valueIndex - 1 ? valueIndex - 1 : undefined) }
+      ? { current: netIncomeAt(valueIndex), previous: netIncomeAt(priorColumnIsAligned ? valueIndex - 1 : undefined) }
       : undefined,
     snapshotAvailability: {
-      revenue: suppliedRevenue !== undefined,
-      grossMargin: suppliedRevenue !== undefined && suppliedRevenue !== 0 && suppliedGrossProfit !== undefined,
+      revenue: suppliedRevenue !== undefined && (labels.length === 0 || periodColumns.at(-1) === valueIndex) && suppliedRevenue === revenue,
+      revenueComparison: comparisonRevenue !== undefined && comparisonRevenue === previousRevenue,
+      grossMargin: suppliedRevenue !== undefined && suppliedRevenue !== 0 && suppliedGrossProfit === grossProfit,
+      grossMarginComparison: comparisonRevenue !== undefined && comparisonRevenue !== 0 &&
+        (comparisonGrossProfit ?? (comparisonCogs === undefined ? undefined : comparisonRevenue - comparisonCogs)) === previousGrossProfit,
     },
     operatingIncome,
     previousOperatingExpense: previousExpense,
