@@ -382,3 +382,62 @@ assert.match(eurBriefing.liveCashNote, /^Live: €4,000\.00 · as of/);
 assert.equal(eurBriefing.drivers.find(driver => driver.id === "cash-pressure")?.observation,
   "Cash declined 40% from Jul 2026 to Aug 2026.");
 console.log("PASS: Blank and zero COGS, ambiguous Excel periods, live cash currency, and dated cash pressure");
+
+const { resolveSnapshotEvidence, cashDeclineQuestion, verifyCashComparison } = await import("../src/lib/briefing/snapshot-evidence.ts");
+const { comparableFinancialPeriods } = await import("../src/lib/briefing/periods.ts");
+const historical = JSON.parse(JSON.stringify(briefing));
+delete historical.snapshotEvidenceVersion;
+delete historical.snapshotAvailability;
+historical.grossMargin = 100;
+assert.equal(resolveSnapshotEvidence(historical).margin, null);
+assert.equal(resolveSnapshotEvidence(historical).revenue, null);
+assert.match(resolveSnapshotEvidence(historical).gap, /saved briefing/);
+
+for (const [periods, comparable] of [
+  [["Aug 2026", "Q3 2026"], false],
+  [["Q2 2026", "Jul 2026"], false],
+  [["Q2 2026", "Q3 2026"], true],
+  [["Dec 2025", "Jan 2026"], true],
+  [["Aug 2026", "2026-08"], false],
+]) {
+  assert.equal(comparableFinancialPeriods(periods), comparable);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", ...periods], ["Revenue", 100, 200], ["COGS", 55, 0], ["Net Income", -5, 0],
+  ]), "P&L");
+  const saved = JSON.parse(JSON.stringify(analyzeWorkbook(workbook)));
+  const snapshot = resolveSnapshotEvidence(saved);
+  assert.equal(snapshot.comparisonPeriod, comparable ? periods[0] : undefined);
+  assert.equal(snapshot.margin, 100);
+  assert.equal(snapshot.netProfit, 0);
+  assert.equal(snapshot.previousProfit, comparable ? -5 : null);
+  assert.equal(snapshot.marginChange, comparable ? 55 : null);
+  if (!comparable) assert.match(snapshot.gap, /non-overlapping/);
+}
+
+const mismatchedPeriods = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(mismatchedPeriods, XLSX.utils.aoa_to_sheet([
+  ["Account", "Jul 2026", "Aug 2026"], ["Revenue", 100, 200], ["COGS", 50, ""],
+]), "P&L");
+XLSX.utils.book_append_sheet(mismatchedPeriods, XLSX.utils.aoa_to_sheet([
+  ["Account", "Sep 2026", "Oct 2026"], ["Cash", 100, 0],
+]), "Balance Sheet");
+const savedExcel = JSON.parse(JSON.stringify(analyzeWorkbook(mismatchedPeriods)));
+assert.equal(resolveSnapshotEvidence(savedExcel).margin, null);
+assert.deepEqual(savedExcel.trendSeries.find(series => series.name === "Gross Margin").values, [50, null]);
+assert.equal(verifyCashComparison(savedExcel.cashComparison).closing.value, 0);
+assert.match(cashDeclineQuestion(savedExcel.cashComparison), /^Cash fell \$100\.00 from Sep 2026 to Oct 2026\./);
+assert.equal(cashDeclineQuestion({ ...savedExcel.cashComparison, opening: null }), null);
+assert.equal(cashDeclineQuestion({
+  ...savedExcel.cashComparison, opening: { period: "October 2026", value: 100 },
+}), null);
+assert.equal(cashDeclineQuestion({
+  opening: { period: "Aug 2026", value: 100 }, closing: { period: "Q3 2026", value: 50 },
+}), "Cash fell $50.00 from Aug 2026 to Q3 2026. What changed in collections, payments, or other cash movements over that period?");
+
+const misalignedPnl = structuredClone(pnl);
+misalignedPnl.Columns.Column[2].MetaData[0].Value = "2026-08-05";
+const misalignedSnapshot = resolveSnapshotEvidence(buildQuickBooksBriefing(misalignedPnl, balance, "Fixture"));
+assert.equal(misalignedSnapshot.revenue, null);
+assert.equal(misalignedSnapshot.comparisonPeriod, undefined);
+console.log("PASS: Saved evidence, missing values, point-in-time cash, and aligned non-overlapping reporting periods");

@@ -1,3 +1,5 @@
+import { comparableFinancialPeriods, financialPeriod } from "./periods";
+import { SNAPSHOT_EVIDENCE_VERSION } from "./snapshot-evidence";
 import { reportedAmount, type CashComparison, type VerifiedCashFlow } from "./cash-evidence";
 import * as XLSX from "xlsx";
 import { operatingLossDriver } from "./evidence-policy";
@@ -31,6 +33,7 @@ export type BriefingData = {
   operatingIncome?: number;
   reportedNetIncome?: { current: number | null; previous: number | null };
   reportingCurrency?: string;
+  snapshotEvidenceVersion?: 1;
   snapshotAvailability?: { periodComparison?: boolean; revenue: boolean; revenueComparison: boolean; grossMargin: boolean; grossMarginComparison: boolean };
   previousOperatingExpense?: number;
   attention: number;
@@ -281,31 +284,6 @@ function financialSheetRows(sheet: XLSX.WorkSheet): unknown[][] {
   })]);
 }
 
-function excelCashPeriod(cell: unknown): string | null {
-  if (cell instanceof Date && Number.isFinite(cell.getTime())) return cell.toISOString().slice(0, 7);
-  const text = normalizeText(cell);
-  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(text)) return text;
-  const quarter = /^q([1-4])[ -]?(\d{2}|\d{4})$/i.exec(text);
-  const numeric = /^(0?[1-9]|1[0-2])\/(\d{2}|\d{4})$/.exec(text);
-  const named = /^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[ -]?(\d{2}|\d{4})$/i.exec(text);
-  const year = quarter?.[2] ?? numeric?.[2] ?? named?.[2];
-  if (!year) return null;
-  const month = quarter ? Number(quarter[1]) * 3 : numeric ? Number(numeric[1]) :
-    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(named![1].slice(0, 3).toLowerCase()) + 1;
-  return `${year.length === 2 ? "20" + year : year}-${String(month).padStart(2, "0")}`;
-}
-
-export function excelPeriodsInOrder(periods: unknown[]): boolean {
-  if (periods.length < 2) return false;
-  let previous = "";
-  for (const cell of periods) {
-    const period = excelCashPeriod(cell);
-    if (!period || period <= previous) return false;
-    previous = period;
-  }
-  return true;
-}
-
 function excelCashPoints(rows: unknown[][]) {
   const candidates = rows.filter(row => /^(?:total )?cash(?: (?:and cash equivalents|balance))?$/i.test(normalizeText(row[0])));
   if (!candidates.length) return null;
@@ -317,7 +295,7 @@ function excelCashPoints(rows: unknown[][]) {
   for (const [index, cell] of header.slice(1).entries()) {
     const label = normalizeText(cell);
     if (/^total$/i.test(label) || (!label && cashRow[index + 1] == null)) continue;
-    const period = excelCashPeriod(cell);
+    const period = financialPeriod(cell)?.endMonth;
     if (!period || period <= previous) return [];
     const raw = cashRow[index + 1];
     const value = reportedAmount(typeof raw === "string" ? raw.trim().replace(/^(-?\(?)[\$]/, "$1") : raw);
@@ -647,23 +625,33 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
   const valueIndex = labels.length ? currentIndex + 1 : 1;
   const periodColumns = (rows[headerIndex] ?? []).flatMap((cell, index) =>
     index > 0 && normalizeText(cell) && !/^total$/i.test(normalizeText(cell)) ? [index] : []);
+  const sourceColumnIsAligned = (index: number) => periodColumns[index] === index + 1 &&
+    Boolean(financialPeriod(rows[headerIndex]?.[index + 1]));
+  const reportedCell = (row: unknown[] | null, column: number) => {
+    const raw = row?.[column];
+    return reportedAmount(typeof raw === "string" ? raw.trim().replace(/^(-?\(?)[\$]/, "$1") : raw);
+  };
   const netIncomeRows = rows.filter(row => /^(net income|net profit|net loss|net profit \/ loss)$/i.test(normalizeText(row[0])));
   const netIncomeAt = (column: number | undefined) => {
     if (column === undefined || netIncomeRows.length !== 1) return null;
-    const raw = netIncomeRows[0][column];
-    return reportedAmount(typeof raw === "string" ? raw.trim().replace(/^(-?\(?)[\$]/, "$1") : raw);
+    return reportedCell(netIncomeRows[0], column);
   };
-  const priorColumnIsAligned = hasPreviousPeriod && periodColumns.at(-1) === valueIndex &&
-    periodColumns.at(-2) === valueIndex - 1 && excelPeriodsInOrder(periodColumns.map(index => rows[headerIndex][index]));
-  const comparisonRevenue = priorColumnIsAligned ? numericCell(revenueRow?.[valueIndex - 1]) : undefined;
-  const comparisonGrossProfit = priorColumnIsAligned ? numericCell(grossProfitRow?.[valueIndex - 1]) : undefined;
-  const comparisonCogs = priorColumnIsAligned ? numericCell(cogsRow?.[valueIndex - 1]) : undefined;
+  const currentColumnIsAligned = periodColumns.at(-1) === valueIndex && Boolean(financialPeriod(rows[headerIndex]?.[valueIndex]));
+  const priorColumnIsAligned = hasPreviousPeriod && currentColumnIsAligned &&
+    periodColumns.at(-2) === valueIndex - 1 && comparableFinancialPeriods(periodColumns.map(index => rows[headerIndex][index]));
+  const comparisonRevenue = priorColumnIsAligned ? reportedCell(revenueRow, valueIndex - 1) ?? undefined : undefined;
+  const comparisonGrossProfit = priorColumnIsAligned ? reportedCell(grossProfitRow, valueIndex - 1) ?? undefined : undefined;
+  const comparisonCogs = priorColumnIsAligned ? reportedCell(cogsRow, valueIndex - 1) ?? undefined : undefined;
   const reportedOperatingIncome = numericCell(operatingIncomeRow?.[valueIndex]);
   const reportedGrossProfit = numericCell(grossProfitRow?.[valueIndex]);
   const suppliedRevenue = numericCell(revenueRow?.[valueIndex]);
   const suppliedCogs = numericCell(cogsRow?.[valueIndex]);
   const suppliedGrossProfit = reportedGrossProfit ?? (suppliedRevenue !== undefined && suppliedCogs !== undefined ? suppliedRevenue - suppliedCogs : undefined);
   const suppliedExpense = numericCell(expenseRow?.[valueIndex]);
+  const snapshotRevenue = reportedCell(revenueRow, valueIndex);
+  const snapshotCogs = reportedCell(cogsRow, valueIndex);
+  const snapshotGrossProfit = reportedCell(grossProfitRow, valueIndex) ??
+    (snapshotRevenue !== null && snapshotCogs !== null ? snapshotRevenue - snapshotCogs : null);
   const operatingIncome = operatingIncomeRow
     ? reportedOperatingIncome
     : suppliedGrossProfit !== undefined && suppliedExpense !== undefined ? suppliedGrossProfit - suppliedExpense : undefined;
@@ -716,14 +704,15 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
     inventoryChange,
     operatingExpense: expense,
     grossProfit: suppliedGrossProfit,
-    reportedNetIncome: periodColumns.at(-1) === valueIndex
+    reportedNetIncome: currentColumnIsAligned
       ? { current: netIncomeAt(valueIndex), previous: netIncomeAt(priorColumnIsAligned ? valueIndex - 1 : undefined) }
       : undefined,
+    snapshotEvidenceVersion: SNAPSHOT_EVIDENCE_VERSION,
     snapshotAvailability: {
       periodComparison: priorColumnIsAligned,
-      revenue: suppliedRevenue !== undefined && (labels.length === 0 || periodColumns.at(-1) === valueIndex) && suppliedRevenue === revenue,
+      revenue: snapshotRevenue !== null && (labels.length === 0 || currentColumnIsAligned) && snapshotRevenue === revenue,
       revenueComparison: comparisonRevenue !== undefined && comparisonRevenue === previousRevenue,
-      grossMargin: suppliedRevenue !== undefined && suppliedRevenue !== 0 && suppliedGrossProfit === grossProfit,
+      grossMargin: (labels.length === 0 || currentColumnIsAligned) && snapshotRevenue !== null && snapshotRevenue !== 0 && snapshotGrossProfit === grossProfit,
       grossMarginComparison: comparisonRevenue !== undefined && comparisonRevenue !== 0 &&
         (comparisonGrossProfit ?? (comparisonCogs === undefined ? undefined : comparisonRevenue - comparisonCogs)) === previousGrossProfit,
     },
@@ -749,9 +738,14 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
         {
           name: "Gross Margin",
           values: labels.map((_, index) => {
-            const revenueValue = revenueValues[index] ?? 0;
-            const grossProfitValue = grossProfitValues[index] ?? 0;
-            return revenueValue !== 0 ? (grossProfitValue / revenueValue) * 100 : null;
+            if (!sourceColumnIsAligned(index)) return null;
+            const revenueValue = reportedCell(revenueRow, index + 1);
+            const cogsValue = reportedCell(cogsRow, index + 1);
+            const grossProfitValue = reportedCell(grossProfitRow, index + 1) ??
+              (revenueValue !== null && cogsValue !== null ? revenueValue - cogsValue : null);
+            return revenueValue !== null && revenueValue !== 0 && grossProfitValue !== null &&
+              revenueValue === revenueValues[index] && grossProfitValue === grossProfitValues[index]
+              ? (grossProfitValue / revenueValue) * 100 : null;
           }),
           periods: labels,
         },

@@ -1,3 +1,5 @@
+import { comparableFinancialPeriods, financialPeriod } from "./briefing/periods";
+import { SNAPSHOT_EVIDENCE_VERSION } from "./briefing/snapshot-evidence";
 import { formatCashEvidence, reconcileQuickBooksCashFlow, reportDateColumn, reportedAmount, type CashComparison } from "./briefing/cash-evidence";
 import type { BriefingData, FinancialDriver, FinancialRatio, DetailDriver, MtdComparison, MtdMetricComparison, KpiBreakdowns } from "./briefing/engine";
 import { operatingLossDriver } from "./briefing/evidence-policy";
@@ -1110,11 +1112,19 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const reportedNetCells = reportedNetRows.length === 1
     ? reportedNetRows[0].Summary?.ColData ?? reportedNetRows[0].ColData
     : null;
-  const reportedNetAt = (index: number) => {
-    if (index < 0 || pnlPeriods.indexOf(pnlPeriods[index]) !== pnlPeriods.lastIndexOf(pnlPeriods[index])) return null;
-    const label = profitAndLoss?.Columns?.Column?.[index + 1]?.ColTitle?.trim();
-    return label === pnlPeriods[index] ? reportedAmount(reportedNetCells?.[index + 1]?.value) : null;
+  const alignedPnlPeriod = (index: number) => {
+    const label = pnlPeriods[index];
+    const column = profitAndLoss?.Columns?.Column?.[index + 1];
+    if (!label || column?.ColTitle?.trim() !== label) return false;
+    const month = monthDates(label);
+    const period = financialPeriod(label);
+    if (!month || !period || pnlPeriods.filter(candidate => financialPeriod(candidate)?.end === period.end).length !== 1) return false;
+    const metadata = column.MetaData;
+    return metadata == null || (Array.isArray(metadata) &&
+      (!metadata.some((entry: any) => /^(StartDate|EndDate)$/.test(entry?.Name)) ||
+        reportDateColumn(profitAndLoss, month.end, month.start) === index + 1));
   };
+  const reportedNetAt = (index: number) => alignedPnlPeriod(index) ? reportedAmount(reportedNetCells?.[index + 1]?.value) : null;
   const netIncome = pickSeries(pnlRows, [/^netincome$/, /^netoperatingincome$/], [/^net income$/, /^net operating income$/], pnlPeriods.length);
   const grossProfit = pnlPeriods.map((_, index) => (revenue[index] || 0) - (cogs[index] || 0));
 
@@ -1160,6 +1170,10 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const inventoryAligned = activePeriods.map((label) => (inventoryByPeriod.has(label) ? inventoryByPeriod.get(label) as number : Number.NaN));
   const current = activePeriods.length - 1;
   const previous = current - 1;
+  const periodComparison = alignedPnlPeriod(current) && alignedPnlPeriod(previous) &&
+    comparableFinancialPeriods(activePeriods);
+  const hasSnapshotRevenue = (index: number) => alignedPnlPeriod(index) && hasReportedRevenue(index);
+  const hasSnapshotMargin = (index: number) => hasSnapshotRevenue(index) && activeRevenue[index] !== 0 && hasReportedCogs(index);
 
   const currentRevenue = activeRevenue[current] || 0;
   const previousRevenue = previous >= 0 ? activeRevenue[previous] || 0 : 0;
@@ -1283,7 +1297,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
 
   const trendSeries: Series[] = [
     { name: "Revenue", values: activeRevenue.slice(-12), periods: activePeriods.slice(-12) },
-    { name: "Gross Margin", values: activePeriods.slice(-12).map((_, index) => { const sourceIndex = Math.max(0, activePeriods.length - Math.min(12, activePeriods.length)) + index; return activeRevenue[sourceIndex] ? (activeGrossProfit[sourceIndex] / activeRevenue[sourceIndex]) * 100 : null; }), periods: activePeriods.slice(-12) },
+    { name: "Gross Margin", values: activePeriods.slice(-12).map((_, index) => { const sourceIndex = Math.max(0, activePeriods.length - Math.min(12, activePeriods.length)) + index; return hasSnapshotMargin(sourceIndex) ? (activeGrossProfit[sourceIndex] / activeRevenue[sourceIndex]) * 100 : null; }), periods: activePeriods.slice(-12) },
     { name: "Operating Expenses", values: activeExpenses.slice(-12), periods: activePeriods.slice(-12) },
     { name: "Cash Position", values: cashAligned.slice(-12), periods: activePeriods.slice(-12) },
     { name: "Inventory", values: inventoryAligned.slice(-12), periods: activePeriods.slice(-12) },
@@ -1307,13 +1321,15 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     inventory: currentInventory,
     inventoryChange,
     grossProfit: currentGrossProfit,
-    reportedNetIncome: { current: reportedNetAt(current), previous: reportedNetAt(previous) },
+    reportedNetIncome: { current: reportedNetAt(current), previous: periodComparison ? reportedNetAt(previous) : null },
     reportingCurrency: typeof currencyCode === "string" ? currencyCode : undefined,
+    snapshotEvidenceVersion: SNAPSHOT_EVIDENCE_VERSION,
     snapshotAvailability: {
-      revenue: hasReportedRevenue(current),
-      revenueComparison: hasReportedRevenue(previous),
-      grossMargin: hasReportedRevenue(current) && currentRevenue !== 0 && hasReportedCogs(current),
-      grossMarginComparison: hasReportedRevenue(previous) && previousRevenue !== 0 && hasReportedCogs(previous),
+      periodComparison,
+      revenue: hasSnapshotRevenue(current),
+      revenueComparison: periodComparison && hasSnapshotRevenue(previous),
+      grossMargin: hasSnapshotMargin(current),
+      grossMarginComparison: periodComparison && hasSnapshotMargin(previous),
     },
     operatingIncome,
     operatingExpense: currentExpense,

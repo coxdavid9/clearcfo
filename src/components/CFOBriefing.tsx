@@ -8,6 +8,7 @@ import PlanSelection from "./PlanSelection";
 import EmergingConstraintsCard from "./EmergingConstraintsCard";
 import BriefingCashFlow from "./BriefingCashFlow";
 import { formatCashEvidence } from "../lib/briefing/cash-evidence";
+import { cashDeclineQuestion, resolveSnapshotEvidence, verifyCashComparison, SNAPSHOT_EVIDENCE_VERSION } from "../lib/briefing/snapshot-evidence";
 import { briefingGuidance } from "../lib/briefing/briefing-priorities";
 import {
   type BriefingData,
@@ -15,7 +16,6 @@ import {
   currency,
   formatPercentValue,
   analyzeWorkbook,
-  excelPeriodsInOrder,
   buildDeterministicExecutiveSummary,
 } from "../lib/briefing/engine";
 import { publicDemoBriefing } from "../lib/briefing/public-demo-data";
@@ -131,7 +131,9 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
     };
   }, [activeMetricKey, data.trendSeries, data.trend, data.periods]);
 
-  const trendValues = activeMetric.values || [];
+  const legacyMargin = activeMetricKey === "margin" && data.source !== "demo" &&
+    data.snapshotEvidenceVersion !== SNAPSHOT_EVIDENCE_VERSION;
+  const trendValues = legacyMargin ? [] : activeMetric.values || [];
   const trendPeriods = activeMetric.periods || [];
   const activeMetricDefinition = useMemo(() => {
     const metricsByKey = {
@@ -142,7 +144,9 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
     } as const;
     return metricsByKey[activeMetricKey as keyof typeof metricsByKey] || metricsByKey.revenue;
   }, [activeMetricKey, data.revenueChange, data.marginChange, data.cashChange, data.inventoryChange, data.revenue, data.grossMargin, data.cash, data.inventory]);
-  const trendChange = activeMetricDefinition.change;
+  const snapshotEvidence = resolveSnapshotEvidence(data);
+  const trendChange = activeMetricKey === "margin" ? snapshotEvidence.marginChange ?? Number.NaN
+    : activeMetricKey === "revenue" ? snapshotEvidence.revenueChange ?? Number.NaN : activeMetricDefinition.change;
 
   const trendPoints = useMemo(() => {
     const finiteValues = trendValues
@@ -194,6 +198,9 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
     if (last === 0) return [0];
     return Array.from(new Set([0, Math.round(last / 3), Math.round((last * 2) / 3), last]));
   }, [trendPeriods.length]);
+  const { reportingPeriod, comparisonPeriod } = snapshotEvidence;
+  const verifiedComparison = verifyCashComparison(data.cashComparison);
+  const cashQuestion = cashDeclineQuestion(verifiedComparison);
   const deterministicManagementQuestions = useMemo(() => {
     const questions: Array<{ category: string; question: string }> = [];
     const priorFromChange = (current: number, change: number): number | null => {
@@ -211,7 +218,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
       }
       return `${delta >= 0 ? "up" : "down"} ${percentText}`;
     };
-    if (Number.isFinite(data.revenueChange)) {
+    if (snapshotEvidence.revenueChange !== null) {
       questions.push({
         category: "Revenue",
         question: `Revenue is ${currency.format(data.revenue)} and moved ${changeDescription(data.revenue, data.revenueChange)} versus the prior period. What changed in customer volume, pricing, or mix to produce that movement?`,
@@ -231,13 +238,8 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
         question: "Which expense accounts are responsible for the largest change in operating costs, and which increases are recurring versus one-time?",
       });
     }
-    if (Number.isFinite(data.cashChange) && data.cashChange < 0) {
-      questions.push({
-        category: "Cash",
-        question: `Cash is ${currency.format(data.cash)} and moved ${changeDescription(data.cash, data.cashChange)} between ${data.periods.at(-2) || "the comparison period"} and ${data.periods.at(-1) || "the reporting period"}. How much of the change came from receivables, inventory, payables, debt, capital spending, or owner distributions?`,
-      });
-    }
-    if (Number.isFinite(data.marginChange) && data.marginChange < -2) {
+    if (cashQuestion) questions.push({ category: "Cash", question: cashQuestion });
+    if (snapshotEvidence.marginChange !== null && snapshotEvidence.marginChange < -2) {
       questions.push({
         category: "Margin",
         question: `Gross margin declined ${Math.abs(data.marginChange).toFixed(1)} percentage points. Was the movement driven by pricing, product mix, or direct-cost changes?`,
@@ -250,12 +252,8 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
       });
     }
     return questions.slice(0, 5);
-  }, [data.revenue, data.revenueChange, data.operatingExpense, data.previousOperatingExpense, data.cash, data.cashChange, data.marginChange, data.inventory, data.inventoryChange, data.periods]);
+  }, [data.revenue, data.revenueChange, data.operatingExpense, data.previousOperatingExpense, data.cash, data.cashChange, data.marginChange, data.inventory, data.inventoryChange, cashQuestion, snapshotEvidence.revenueChange, snapshotEvidence.marginChange]);
 
-  const reportingPeriod = data.periods.at(-1);
-  const comparisonPeriod = data.source === "upload" &&
-    !(data.snapshotAvailability?.periodComparison ?? excelPeriodsInOrder(data.periods))
-    ? undefined : data.periods.at(-2);
   const deterministicAnalysis = buildDeterministicExecutiveSummary(data);
   const demoTakeaway = "Inventory increased $32,000 (40.0%) versus a $12,000 (10.0%) revenue increase. Cash fell $16,000, from $58,000 to $42,000, while receivables grew by $15,000. These movements do not establish causation.";
 
@@ -575,35 +573,30 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
   );
 
   const verifiedCashFlow = data.verifiedCashFlow;
-  const cashComparison = data.cashComparison ?? (demoMode && data.previousCash !== undefined ? {
+  const cashComparison = verifiedComparison ?? (demoMode && data.previousCash !== undefined ? {
     opening: { period: comparisonPeriod ?? "Prior period", value: data.previousCash },
     closing: { period: reportingPeriod ?? "Reporting period", value: data.cash },
     currency: "USD",
   } : null);
-  const cashPoint = cashComparison?.closing ?? (data.dataAvailability?.cash !== false &&
-    Number.isFinite(data.cash) && (data.dataAvailability?.cash === true ||
-      Number.isFinite(data.trendSeries?.find(series => series.name === "Cash Position")?.values.at(-1)))
-    ? { period: data.cashAsOfDate || reportingPeriod, value: data.cash } : null);
+  const cashPoint = cashComparison?.closing ?? (verifiedCashFlow && Number.isFinite(verifiedCashFlow.closing)
+    ? { period: verifiedCashFlow.end, value: verifiedCashFlow.closing } : null);
   const cashPrior = cashComparison?.opening;
   const cashDelta = cashComparison?.closing && cashPrior ? cashComparison.closing.value - cashPrior.value : null;
   const money = (value: number, signed = false) => formatCashEvidence(value, data.reportingCurrency, signed);
-  const netProfit = data.reportedNetIncome?.current;
-  const previousProfit = data.reportedNetIncome?.previous;
-  const revenueAvailable = Number.isFinite(data.revenue) && data.snapshotAvailability?.revenue !== false;
-  const marginAvailable = revenueAvailable && data.revenue !== 0 && Number.isFinite(data.grossMargin) &&
-    data.snapshotAvailability?.grossMargin !== false;
-  const revenueComparable = revenueAvailable && Boolean(comparisonPeriod) && data.snapshotAvailability?.revenueComparison !== false;
-  const marginComparable = marginAvailable && Boolean(comparisonPeriod) && data.snapshotAvailability?.grossMarginComparison !== false;
+  const { netProfit, previousProfit } = snapshotEvidence;
+  const revenueComparable = snapshotEvidence.revenueChange !== null;
+  const marginComparable = snapshotEvidence.marginChange !== null;
+  const cashCurrency = cashComparison?.currency ?? verifiedCashFlow?.currency ?? data.reportingCurrency;
   const snapshot = [
-    { key: "revenue", label: "Revenue", value: revenueAvailable ? money(data.revenue) : "Unavailable",
+    { key: "revenue", label: "Revenue", value: snapshotEvidence.revenue !== null ? money(snapshotEvidence.revenue) : "Unavailable",
       delta: revenueComparable && Number.isFinite(data.revenueChange) ? displayChange(data.revenueChange) : null },
-    { key: "margin", label: "Gross margin", value: marginAvailable ? formatPercentValue(data.grossMargin) : "Unavailable",
+    { key: "margin", label: "Gross margin", value: snapshotEvidence.margin !== null ? formatPercentValue(snapshotEvidence.margin) : "Unavailable",
       delta: marginComparable && Number.isFinite(data.marginChange) ? `${data.marginChange > 0 ? "+" : ""}${Number(data.marginChange.toFixed(1))} percentage points` : null },
     { key: null, label: "Net profit", value: netProfit == null ? "Unavailable" : money(netProfit),
       delta: netProfit != null && previousProfit != null && comparisonPeriod ? money(netProfit - previousProfit, true) : null },
     { key: "cash", label: "Cash balance",
-      value: cashPoint ? formatCashEvidence(cashPoint.value, cashComparison?.currency ?? data.reportingCurrency) : "Unavailable",
-      delta: cashDelta == null ? null : formatCashEvidence(cashDelta, cashComparison?.currency ?? data.reportingCurrency, true),
+      value: cashPoint ? formatCashEvidence(cashPoint.value, cashCurrency) : "Unavailable",
+      delta: cashDelta == null ? null : formatCashEvidence(cashDelta, cashCurrency, true),
       period: cashPoint?.period, comparison: cashPrior?.period },
   ] as const;
   const liveCashNote = data.liveCashAsOf && typeof data.liveCash === "number" && Number.isFinite(data.liveCash)
@@ -611,11 +604,20 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
     : data.liveCashNote;
   const mtd = data.mtdComparison;
   const attentionCandidates = useMemo(() => {
-    const driverCandidates = data.drivers.map((driver) => ({
+    const driverCandidates = data.drivers
+      .filter(driver => {
+        if (driver.id === "cash-pressure") {
+          return data.source === "upload" ? Boolean(cashQuestion)
+            : data.source === "demo" || data.snapshotEvidenceVersion === SNAPSHOT_EVIDENCE_VERSION;
+        }
+        if (driver.id === "margin-pressure") return marginComparable;
+        return true;
+      })
+      .map((driver) => ({
       id: driver.id,
       title: driver.title,
-      observation: driver.id === "cash-pressure" && data.source === "quickbooks" && comparisonPeriod && reportingPeriod
-        ? driver.observation.replace("from the prior period.", `from ${comparisonPeriod} to ${reportingPeriod}.`)
+      observation: driver.id === "cash-pressure" && data.source === "upload" && verifiedComparison?.opening
+        ? `${driver.observation.replace(/ from the prior period\.$/, ".")} Cash comparison · ${verifiedComparison.opening.period} to ${verifiedComparison.closing.period}.`
         : driver.observation,
       severity: driver.severity,
       estimatedImpact: driver.estimatedImpact,
@@ -635,7 +637,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
     const severityRank: Record<string, number> = { High: 3, Medium: 2, Watch: 1 };
     return [...driverCandidates, ...ratioCandidates].sort((a, b) =>
       (b.estimatedImpact ?? -1) - (a.estimatedImpact ?? -1) || severityRank[b.severity] - severityRank[a.severity]);
-  }, [data.drivers, data.ratios, data.source, comparisonPeriod, reportingPeriod]);
+  }, [data.drivers, data.ratios, data.source, data.snapshotEvidenceVersion, cashQuestion, marginComparable, verifiedComparison?.opening?.period, verifiedComparison?.closing.period]);
   const [showAllAttention, setShowAllAttention] = useState(false);
   const visibleAttention = showAllAttention ? attentionCandidates : attentionCandidates.slice(0, 3);
   const nextSteps = [...new Set(attentionCandidates.map(item => item.action))].slice(0, 3);
@@ -685,26 +687,26 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
   }
 
   return (
-    <div className="px-5 py-8 sm:px-8 sm:py-12 lg:py-16">
-      <div className="mx-auto w-full max-w-6xl overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-[0_25px_80px_-35px_rgba(15,23,42,0.35)]">
+    <div className="px-3 py-5 sm:px-8 sm:py-10 lg:py-12">
+      <div className="mx-auto w-full max-w-7xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_16px_50px_-30px_rgba(15,23,42,0.35)]">
         <input ref={fileRef} type="file" multiple accept=".xlsx,.xls,.csv" className="hidden" onChange={handleUpload} />
-        <div className="border-b border-slate-200 bg-white px-6 py-6 sm:px-8 sm:py-7">
+        <div className="border-t-4 border-blue-600 bg-slate-900 px-5 py-6 text-white sm:px-8 sm:py-8">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <p className="text-xs font-semibold text-blue-700">CFO Briefing</p>
-              <h2 className="mt-1 break-words text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">{data.companyName}</h2>
-              <p className="mt-2 text-sm text-slate-700">Reporting period · {reportingPeriod || "Unavailable"} <span className="block sm:inline"><span className="hidden sm:inline"> · </span>Comparison · {comparisonPeriod || "Unavailable"}</span></p>
-              <p className="mt-1 text-xs text-slate-600">{demoMode ? "Sample data · Read-only preview" : liveSource === "quickbooks" ? `QuickBooks · Synced ${lastSyncedLabel || "just now"}` : liveSource === "upload" ? `Last uploaded: ${lastSyncedLabel ? new Date(lastSyncedLabel).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "unknown"}` : "Demo data"}</p>
+              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-blue-200">CFO Briefing</p>
+              <h2 className="mt-2 break-words text-2xl font-bold tracking-tight text-white sm:text-4xl">{data.companyName}</h2>
+              <p className="mt-3 text-sm text-slate-200">Reporting period · {reportingPeriod || "Unavailable"} <span className="block sm:inline"><span className="hidden sm:inline"> · </span>Comparison · {comparisonPeriod || "Unavailable"}</span></p>
+              <p className="mt-2 text-xs text-slate-300">{demoMode ? "Sample data · Read-only preview" : liveSource === "quickbooks" ? `QuickBooks · Synced ${lastSyncedLabel || "just now"}` : liveSource === "upload" ? `Last uploaded: ${lastSyncedLabel ? new Date(lastSyncedLabel).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "unknown"}` : "Demo data"}</p>
             </div>
-            <div className="flex min-w-0 flex-wrap items-center justify-end gap-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-3 sm:justify-end">
               {demoMode ? <span className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700">Fictional sample business</span> : <BusinessSwitcher />}
-              {selectedFileLabel && liveSource === "upload" ? <p className="max-w-xs truncate text-xs text-slate-400" title={selectedFileLabel}>{selectedFileLabel}</p> : null}
-              {!demoMode && <button type="button" onClick={() => fileRef.current?.click()} className={liveSource === "quickbooks" ? "text-sm font-semibold text-slate-500 underline-offset-4 hover:text-blue-600 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/30" : "rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-all duration-200 hover:border-blue-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/30"}>{uploading ? "Analyzing…" : "Upload Excel"}</button>}
+              {selectedFileLabel && liveSource === "upload" ? <p className="max-w-full truncate text-xs text-slate-200 sm:max-w-xs" title={selectedFileLabel}>{selectedFileLabel}</p> : null}
+              {!demoMode && <button type="button" onClick={() => fileRef.current?.click()} className={liveSource === "quickbooks" ? "text-sm font-semibold text-blue-100 underline-offset-4 hover:text-white hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/30" : "rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-all duration-200 hover:border-blue-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/30"}>{uploading ? "Analyzing…" : "Upload Excel"}</button>}
             </div>
           </div>
         </div>
 
-        <div className="bg-slate-50 p-4 sm:p-8">
+        <div className="bg-slate-50 px-4 py-6 sm:p-8">
           {!demoMode && readyBanner && (
             <div className="mb-6 rounded-2xl border border-blue-100 bg-blue-50/50 p-5 shadow-sm">
               <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -731,29 +733,29 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
             </div>
           ) : null}
           <section aria-labelledby="kpi-heading">
-            <h3 id="kpi-heading" className="text-lg font-bold text-slate-900">Financial snapshot</h3>
-            <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <h3 id="kpi-heading" className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">Financial snapshot</h3>
+            <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
               {snapshot.map(metric => (
-                <div key={metric.label} className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 sm:p-4">
-                  <p className="text-sm font-medium text-slate-600">{metric.label}</p>
-                  <p className="mt-1 break-words text-base font-bold tracking-tight text-slate-900 sm:text-xl">{metric.value}</p>
+                <div key={metric.label} className={`flex min-w-0 flex-col rounded-xl border border-t-4 border-slate-200 p-3 shadow-sm sm:p-5 ${metric.key === "cash" ? "border-t-blue-600 bg-blue-50/70" : "border-t-blue-300 bg-white"}`}>
+                  <p className="text-xs font-bold uppercase tracking-wide text-slate-700 sm:text-sm">{metric.label}</p>
+                  <p className={`mt-2 break-words font-bold tracking-tight tabular-nums ${metric.value === "Unavailable" ? "text-base text-slate-600 sm:text-lg" : "text-xl text-slate-900 sm:text-2xl xl:text-3xl"}`}>{metric.value}</p>
                   {metric.key === "cash" && metric.period && <p className="mt-1 text-xs text-slate-600">As of {metric.period}</p>}
-                  {metric.delta && <p className="mt-1 text-xs text-slate-700"><span className="font-semibold">{metric.delta}</span> vs. {metric.key === "cash" ? metric.comparison : comparisonPeriod}</p>}
+                  {metric.delta && <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-700"><span className={`rounded px-1.5 py-0.5 font-semibold tabular-nums ${metric.delta.startsWith("-") ? "bg-rose-50 text-rose-800" : metric.delta.startsWith("+") ? "bg-blue-100 text-blue-900" : "bg-slate-100 text-slate-800"}`}>{metric.delta}</span><span>vs. {metric.key === "cash" ? metric.comparison : comparisonPeriod}</span></p>}
                   {metric.key === "margin" && (marginBaseline || zeroCogsNote) && <p className="mt-2 text-xs text-amber-800">Check how direct costs were recorded before comparing margins.</p>}
-                  {metric.key && <button type="button" onClick={() => openDrilldown(metric.key)} className="mt-2 min-h-8 text-sm font-semibold text-blue-700 underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-blue-600" aria-label={`View ${metric.label.toLowerCase()} trend`}>View trend</button>}
+                  {metric.key && <button type="button" onClick={() => openDrilldown(metric.key)} className="mt-auto min-h-10 self-start pt-2 text-left text-sm font-semibold text-blue-700 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-blue-600" aria-label={`View ${metric.label.toLowerCase()} trend`}>View trend <span aria-hidden="true">→</span></button>}
                 </div>
               ))}
             </div>
-            {liveCashNote && <p className="mt-3 text-sm text-slate-700">{liveCashNote}</p>}
+            {liveCashNote && <p className="mt-4 border-l-2 border-blue-600 pl-3 text-sm font-medium text-slate-700">{liveCashNote}</p>}
           </section>
 
-          <div className="mt-6 grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-            <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6" aria-labelledby="attention-heading">
+          <div className="mt-7 grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-5">
+            <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6" aria-labelledby="attention-heading">
               <h3 id="attention-heading" className="text-lg font-bold text-slate-900">Needs your attention</h3>
               {attentionCandidates.length > 0 ? (
                 <div className="mt-4 space-y-3">
                   {visibleAttention.map(item => (
-                    <article key={item.id} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <article key={item.id} className="rounded-lg border border-slate-200 border-l-2 border-l-blue-500 bg-slate-50 p-4">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <h4 className="text-sm font-bold text-slate-900">{item.title}</h4>
                         <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${item.severity === "High" ? "bg-red-100 text-red-800" : item.severity === "Medium" ? "bg-amber-100 text-amber-900" : "bg-slate-200 text-slate-700"}`}>{item.severity}</span>
@@ -770,14 +772,14 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
             <BriefingCashFlow flow={verifiedCashFlow} comparison={cashComparison} />
           </div>
 
-          <div className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6" aria-labelledby="positives-heading">
+          <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-5">
+            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6" aria-labelledby="positives-heading">
               <h3 id="positives-heading" className="text-lg font-bold text-slate-900">What’s going well</h3>
               {positiveDevelopments.some(Boolean)
                 ? <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-6 text-slate-700">{positiveDevelopments.map(item => item && <li key={item}>{item}</li>)}</ul>
                 : <p className="mt-3 text-sm text-slate-600">No material improvements were identified in the available comparisons.</p>}
             </section>
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6" aria-labelledby="next-steps-heading">
+            <section className="rounded-xl border border-blue-200 bg-blue-50/70 p-4 shadow-sm sm:p-6" aria-labelledby="next-steps-heading">
               <h3 id="next-steps-heading" className="text-lg font-bold text-slate-900">Your next steps</h3>
               {nextSteps.length > 0
                 ? <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm leading-6 text-slate-700">{nextSteps.map(action => <li key={action}>{action}</li>)}</ol>
@@ -819,7 +821,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
               )}
             </div>
             <div className="mt-2 grid grid-cols-4 text-[10px] font-medium text-slate-400">{trendLabelIndices.map((index) => <span key={`${trendPeriods[index] || index}-${index}`} className={index === trendLabelIndices[trendLabelIndices.length - 1] ? "text-right" : index === 0 ? "text-left" : "text-center"}>{trendPeriods[index] || (index === 0 ? "Prior" : "Current")}</span>)}</div>
-            <KpiDrilldown breakdown={activeMetricKey === "cash" && data.source === "quickbooks" && data.kpiBreakdowns?.cash
+            <KpiDrilldown breakdown={legacyMargin ? undefined : activeMetricKey === "cash" && data.source === "quickbooks" && data.kpiBreakdowns?.cash
               ? { ...data.kpiBreakdowns.cash, insight: "Balances shown by reported account." }
               : data.kpiBreakdowns?.[activeMetricKey]} />
           </section>
@@ -834,7 +836,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
           {[{ title: "Financial ratios", items: data.ratios?.map(ratio => `${ratio.label} · ${ratio.value} · ${ratio.interpretation}`) },
             { title: "Account and balance movements", items: data.detailDrivers.map(item => `${item.name} · ${money(item.previous)} to ${money(item.current)}`) },
             { title: "Other observations", items: [...new Set([...data.trendInsights, ...data.relationships])] },
-            { title: "Data gaps", items: data.unknowns },
+            { title: "Data gaps", items: [snapshotEvidence.gap, ...data.unknowns].filter(Boolean) },
           ].map(section => section.items?.length ? (
             <section key={section.title} className="mt-5 border-t border-slate-200 pt-4">
               <h3 className="text-sm font-bold text-slate-900">{section.title}</h3>
@@ -845,7 +847,9 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
           <section className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-6" aria-labelledby="questions-heading">
             <p id="questions-heading" className="text-xs font-bold uppercase tracking-[0.18em] text-slate-500">MANAGEMENT QUESTIONS</p>
             <p className="mt-1 text-xs text-slate-500">{demoMode ? "Examples based on fictional data. The real service builds these questions from uploaded or connected records." : liveSource === "upload" ? "Questions generated from your uploaded financial data." : "Questions generated from the financial data ClearCFO received from QuickBooks."}</p>
-            <div className="mt-4 space-y-3">{(data.managementQuestions?.length ? data.managementQuestions : deterministicManagementQuestions).map((item, index) => <div key={`mq-${item.category}-${index}`} className="rounded-xl border border-slate-200 bg-white p-4 text-sm leading-6 text-slate-700"><span className="font-semibold text-slate-900">{item.category}:</span> {item.question}</div>)}</div>
+            <div className="mt-4 space-y-3">{(data.managementQuestions?.length
+              ? [...data.managementQuestions, ...(data.source === "upload" && cashQuestion ? [{ category: "Cash", question: cashQuestion }] : [])]
+              : deterministicManagementQuestions).map((item, index) => <div key={`mq-${item.category}-${index}`} className="rounded-xl border border-slate-200 bg-white p-4 text-sm leading-6 text-slate-700"><span className="font-semibold text-slate-900">{item.category}:</span> {item.question}</div>)}</div>
           </section>
 
           <section className="mt-6 flex flex-col gap-5 rounded-2xl border border-slate-200 bg-white p-6 sm:p-7">

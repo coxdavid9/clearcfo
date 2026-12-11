@@ -47,16 +47,19 @@ export default function BriefingCashFlow({
   comparison: CashComparison | null;
 }) {
   const steps = flow ? buildWaterfall(flow) : null;
-  const endpoints = flow ? {
+  const endpoints = comparison ?? (flow && Number.isFinite(flow.opening) && Number.isFinite(flow.closing) ? {
     opening: { period: `before ${flow.start}`, value: flow.opening },
     closing: { period: flow.end, value: flow.closing },
     currency: flow.currency,
-  } : comparison;
+  } : null);
   return (
-    <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6" aria-labelledby="cash-flow-heading">
-      <h3 id="cash-flow-heading" className="text-lg font-bold text-slate-900">Where did my cash go?</h3>
+    <section className="min-w-0 overflow-hidden rounded-xl border border-blue-200 bg-white shadow-sm" aria-labelledby="cash-flow-heading">
+      <div className="border-b border-blue-100 bg-blue-50 px-4 py-4 sm:px-6">
+        <h3 id="cash-flow-heading" className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">Where did my cash go?</h3>
+      </div>
+      <div className="px-4 py-4 sm:px-6 sm:py-5">
       {flow && steps ? <CashWaterfall flow={flow} steps={steps} /> : <>
-        {endpoints && <dl className="mt-4 grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 text-sm tabular-nums">
+        {endpoints && <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm tabular-nums [&>dd]:text-right [&>dd]:font-semibold [&>dt]:text-slate-700">
           {endpoints.opening && <>
             <dt>Cash · {endpoints.opening.period}</dt>
             <dd>{formatCashEvidence(endpoints.opening.value, endpoints.currency)}</dd>
@@ -72,6 +75,7 @@ export default function BriefingCashFlow({
           ? "The available records do not explain the full movement in cash."
           : "A verified cash comparison is unavailable for this briefing."}</p>
       </>}
+      </div>
     </section>
   );
 }
