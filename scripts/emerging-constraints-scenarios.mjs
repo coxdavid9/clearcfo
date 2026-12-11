@@ -1,5 +1,17 @@
-import { detectCashSqueeze, detectMarginErosion } from "../src/lib/briefing/emerging-constraints.ts";
-import {
+import { registerHooks } from "node:module";
+
+registerHooks({
+  resolve(id, context, next) {
+    try {
+      return next(id, context);
+    } catch (error) {
+      if (error.code !== "ERR_MODULE_NOT_FOUND" || !id.startsWith(".") || id.endsWith(".ts")) throw error;
+      return next(id + ".ts", context);
+    }
+  },
+});
+const { detectCashSqueeze, detectMarginErosion } = await import("../src/lib/briefing/emerging-constraints.ts");
+const {
   aging,
   buildBaseCashSqueezeInput,
   buildEasingCashSqueezeInput,
@@ -15,7 +27,7 @@ import {
   buildRevenueDownMarginErosionInput,
   buildStableMarginErosionInput,
   buildWorseningMarginErosionInput,
-} from "../src/lib/briefing/emerging-constraints-preview.ts";
+} = await import("../src/lib/briefing/emerging-constraints-preview.ts");
 
 let failed = 0;
 
@@ -138,5 +150,16 @@ if (revenueDown) {
   console.log("PASS: revenue decline -> margin-erosion suppression");
 }
 
+for (const [priorCost, expectedConfidence] of [["", "Medium"], ["0", "High"]]) {
+  const input = buildBaseMarginErosionInput();
+  input.profitAndLossDetail.Rows.Row[0].ColData[1].value = priorCost;
+  const result = detectMarginErosion(input);
+  if (result?.confidence !== expectedConfidence) {
+    failed++;
+    console.error("FAIL: margin erosion must distinguish blank detail from a reported zero", { priorCost, result });
+  } else {
+    console.log(`PASS: margin erosion detail with prior COGS ${JSON.stringify(priorCost)} → ${expectedConfidence} confidence`);
+  }
+}
 if (failed) process.exit(1);
-console.log("\n15/15 emerging-constraint scenarios passed.");
+console.log("\n17/17 emerging-constraint scenarios passed.");

@@ -4,6 +4,46 @@ import { financialPeriod } from "./periods";
 
 export const SNAPSHOT_EVIDENCE_VERSION = 1;
 
+export const MARGIN_EVIDENCE_VERSION = 1;
+
+export function grossResult(revenue: number | null, cogs: number | null, reportedProfit: number | null = null) {
+  const profit = reportedProfit ?? (revenue !== null && cogs !== null ? revenue - cogs : null);
+  const margin = revenue !== null && revenue !== 0 && profit !== null ? profit / revenue * 100 : null;
+  return { revenue, cogs, profit, margin };
+}
+
+export function hasCurrentMarginEvidence(data: BriefingData): boolean {
+  return data.source === "demo" || data.marginEvidenceVersion === MARGIN_EVIDENCE_VERSION;
+}
+
+export function withVerifiedMarginEvidence(data: BriefingData): BriefingData {
+  if (hasCurrentMarginEvidence(data)) return data;
+  const dependent = /gross (margin|profit)|\bcogs\b|margin erosion|margin compression|operating (loss|income|result)|operating at a loss|P&L totals need reconciliation|days payable outstanding|inventory days/i;
+  const excludedIds = new Set(["account-classification-review", "pnl-reconciliation", "operating-loss"]);
+  const drivers = data.drivers.filter(driver => driver.category !== "Margin" && !excludedIds.has(driver.id));
+  const isSafe = (text: string) => !dependent.test(text) && !data.drivers.some(driver =>
+    !drivers.includes(driver) && driver.observation === text);
+  return {
+    ...data,
+    grossMargin: Number.NaN,
+    marginChange: Number.NaN,
+    grossProfit: undefined,
+    operatingIncome: undefined,
+    kpiBreakdowns: data.kpiBreakdowns && { ...data.kpiBreakdowns, margin: undefined },
+    trendSeries: (data.trendSeries ?? []).filter(series => series.name !== "Gross Margin"),
+    drivers,
+    ratios: data.ratios?.filter(ratio => ratio.id !== "dpo" && ratio.id !== "inventory-days"),
+    emergingConstraints: data.emergingConstraints?.filter(constraint => constraint.id !== "margin_erosion"),
+    mtdComparison: data.mtdComparison && { ...data.mtdComparison, grossProfit: undefined },
+    managementQuestions: data.managementQuestions?.filter(item => isSafe(item.question)),
+    alerts: data.alerts.filter(isSafe),
+    relationships: (data.relationships ?? []).filter(isSafe),
+    trendInsights: (data.trendInsights ?? []).filter(isSafe),
+    unknowns: [...(data.unknowns ?? []).filter(isSafe), "Refresh this saved briefing to verify gross margin and its related calculations."],
+    recommendation: isSafe(data.recommendation) ? data.recommendation : drivers[0]?.observation ?? "",
+  };
+}
+
 export function resolveSnapshotEvidence(data: BriefingData) {
   const hasSourceEvidence = data.snapshotEvidenceVersion === SNAPSHOT_EVIDENCE_VERSION;
   const demo = data.source === "demo";
@@ -13,7 +53,7 @@ export function resolveSnapshotEvidence(data: BriefingData) {
     ? priorPeriod : undefined;
   const flags = data.snapshotAvailability;
   const revenue = Number.isFinite(data.revenue) && (demo || (hasSourceEvidence && flags?.revenue === true)) ? data.revenue : null;
-  const margin = revenue !== null && revenue !== 0 && Number.isFinite(data.grossMargin) &&
+  const margin = hasCurrentMarginEvidence(data) && revenue !== null && revenue !== 0 && Number.isFinite(data.grossMargin) &&
     (demo || (hasSourceEvidence && flags?.grossMargin === true)) ? data.grossMargin : null;
   return {
     reportingPeriod,

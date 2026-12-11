@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { type AIAnalysis, type BriefingData, demoData } from "../lib/briefing/engine";
+import { withVerifiedMarginEvidence } from "../lib/briefing/snapshot-evidence";
 import { getActiveCompanyId, isAnalysisInputUsable, isQuickBooksCacheUsable } from "../lib/company-scoped-cache";
 
 const ANALYSIS_CACHE_KEY = "clearcfo_ai_analysis_cache_v3";
@@ -37,7 +38,7 @@ function priorityBadge(priority: string) {
 
 function analysisFingerprint(input: BriefingData, companyId: string | null) {
   return JSON.stringify({
-    analysisVersion: 7,
+    analysisVersion: 8,
     companyId,
     verifiedCashFlow: input.verifiedCashFlow,
     cashComparison: input.cashComparison,
@@ -104,7 +105,7 @@ export default function CFOAnalysisPage() {
           if (!cancelled) setHasValidBriefing(false);
           return;
         }
-        const input = briefing;
+        const input = withVerifiedMarginEvidence(briefing);
         window.localStorage.removeItem(LEGACY_ANALYSIS_CACHE_KEY);
         const fingerprint = analysisFingerprint(input, activeCompanyId);
         if (!cancelled) { setData(input); setHasValidBriefing(true); }

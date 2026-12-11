@@ -1,5 +1,5 @@
 import { comparableFinancialPeriods, financialPeriod } from "./briefing/periods";
-import { SNAPSHOT_EVIDENCE_VERSION } from "./briefing/snapshot-evidence";
+import { grossResult, MARGIN_EVIDENCE_VERSION, SNAPSHOT_EVIDENCE_VERSION } from "./briefing/snapshot-evidence";
 import { formatCashEvidence, reconcileQuickBooksCashFlow, reportDateColumn, reportedAmount, type CashComparison } from "./briefing/cash-evidence";
 import type { BriefingData, FinancialDriver, FinancialRatio, DetailDriver, MtdComparison, MtdMetricComparison, KpiBreakdowns } from "./briefing/engine";
 import { operatingLossDriver } from "./briefing/evidence-policy";
@@ -292,16 +292,16 @@ function findOtherSeries(rows: ReportNode[], periods: number, income: boolean): 
   );
 }
 
-function findPnlReconciliationIssue(rows: ReportNode[], periods: string[], revenue: number[], cogs: number[], expenses: number[], netIncome: number[] | null): PnlReconciliationIssue | null {
-  if (!netIncome || !periods.length) return null;
+function findPnlReconciliationIssue(rows: ReportNode[], periods: string[], revenue: number[], grossProfits: (number | null)[], expenses: number[], netIncome: (number | null)[]): PnlReconciliationIssue | null {
   const otherIncome = findOtherSeries(rows, periods.length, true);
   const otherExpense = findOtherSeries(rows, periods.length, false);
   let largest: PnlReconciliationIssue | null = null;
 
   for (let index = 0; index < periods.length; index += 1) {
     const reported = netIncome[index];
-    if (!Number.isFinite(reported)) continue;
-    const expected = (revenue[index] || 0) - (cogs[index] || 0) - (expenses[index] || 0) + (otherIncome?.[index] || 0) - (otherExpense?.[index] || 0);
+    const profit = grossProfits[index];
+    if (reported == null || profit == null) continue;
+    const expected = profit - (expenses[index] || 0) + (otherIncome?.[index] || 0) - (otherExpense?.[index] || 0);
     const variance = reported - expected;
     const threshold = Math.max(1000, Math.abs(expected) * 0.01, Math.abs(revenue[index] || 0) * 0.005);
     if (Math.abs(variance) <= threshold) continue;
@@ -328,8 +328,8 @@ function buildDrivers(revenueChange: number, marginChange: number, cashChange: n
     drivers.push({ id: "inventory-growth", category: "Inventory", title: "Inventory is outpacing revenue", observation: `Inventory changed ${formatPercent(inventoryChange)}, ahead of revenue at ${formatPercent(revenueChange)}.`, evidence: [`Inventory change: ${formatPercent(inventoryChange)}`, `Revenue change: ${formatPercent(revenueChange)}`], direction: "up", severity: "Medium", impact: 3, confidence: 0.9, managementQuestion: "What is driving the inventory build, and how quickly can it be converted to sales?", estimatedImpact: Math.abs(currentInventory - previousInventory) });
   }
   if (Number.isFinite(marginChange) && marginChange < -2) {
-    if ((previousCogs || 0) === 0 && (currentCogs || 0) > 0) {
-      drivers.push({ id: "margin-baseline", category: "Margin", title: "COGS appeared this period after none in the prior period", observation: `COGS of ${Math.round(currentCogs).toLocaleString()} was recorded this period versus $0 in the prior period. That change coincides with the margin movement, but the prior-period baseline should be validated before treating it as a recurring margin driver.`, evidence: [`Current COGS: $${Math.round(currentCogs).toLocaleString()}`, `Prior COGS: $0`], direction: "down", severity: "Medium", impact: 2, confidence: 0.88, managementQuestion: "Was prior-period COGS omitted, or is this the beginning of a recurring COGS pattern?", estimatedImpact: Math.abs(currentCogs) });
+    if (previousCogs === 0 && currentCogs > 0) {
+      drivers.push({ id: "margin-baseline", category: "Margin", title: "COGS increased from a reported zero", observation: `COGS of ${Math.round(currentCogs).toLocaleString()} was recorded this period versus $0 in the prior period. That change coincides with the margin movement, but the prior-period baseline should be validated before treating it as a recurring margin driver.`, evidence: [`Current COGS: $${Math.round(currentCogs).toLocaleString()}`, `Prior COGS: $0`], direction: "down", severity: "Medium", impact: 2, confidence: 0.88, managementQuestion: "Was prior-period COGS omitted, or is this the beginning of a recurring COGS pattern?", estimatedImpact: Math.abs(currentCogs) });
     } else {
       drivers.push({ id: "margin-pressure", category: "Margin", title: "Gross margin has weakened", observation: `Gross margin changed ${formatPoints(marginChange)} from the prior period.`, evidence: [`Margin change: ${formatPoints(marginChange)}`], direction: "down", severity: marginChange < -5 ? "High" : "Medium", impact: 4, confidence: 0.88, managementQuestion: "Is the margin change coming from pricing, product mix, or direct costs?", estimatedImpact: currentRevenue > 0 ? Math.abs(marginChange / 100) * currentRevenue : undefined });
     }
@@ -341,7 +341,7 @@ function buildClassificationReview(profitAndLossRows: ReportNode[], revenue: num
   // QuickBooks can legally contain direct-cost accounts under ordinary Expense
   // categories. Do not silently reclassify them: surface the accounting
   // classification as a review item so the customer can confirm the mapping.
-  if (revenue <= 0 || operatingExpense <= 0 || cogs > 0 || (cogs / revenue) > 0.001) {
+  if (revenue <= 0 || operatingExpense <= 0 || cogs !== 0) {
     return { driver: null, unknown: null };
   }
 
@@ -370,12 +370,12 @@ function buildClassificationReview(profitAndLossRows: ReportNode[], revenue: num
       category: "Unusual Spend",
       title: "Gross margin may be affected by account classification",
       observation: candidates.length
-        ? "QuickBooks reports no COGS while " + candidates.join(", ") + " appear as expense accounts. If any are direct costs of delivering revenue, confirm their classification before relying on gross margin."
-        : "QuickBooks reports no COGS while operating expenses are present. Confirm that direct costs of delivering revenue are classified consistently before relying on gross margin.",
+        ? "QuickBooks reports $0 in COGS while " + candidates.join(", ") + " appear as expense accounts. If any are direct costs of delivering revenue, confirm their classification before relying on gross margin."
+        : "QuickBooks reports $0 in COGS while operating expenses are present. Confirm that direct costs of delivering revenue are classified consistently before relying on gross margin.",
       evidence, direction: "watch", severity: "Watch", impact: 4, confidence: 0.96,
       managementQuestion: "Which expense accounts are direct costs of delivering revenue, and should any be mapped to Cost of Revenue?",
     },
-    unknown: "Gross margin is based on QuickBooks account classifications. ClearCFO detected operating expenses but no COGS, so direct-cost classification should be reviewed before treating the reported gross margin as economically representative.",
+    unknown: "Gross margin is based on QuickBooks account classifications. ClearCFO detected operating expenses and reported COGS of $0, so direct-cost classification should be reviewed before treating the reported gross margin as economically representative.",
   };
 }
 function buildAlerts(revenueChange: number, cashChange: number, inventoryChange: number, expenseChange: number): string[] {
@@ -393,6 +393,24 @@ function buildAlerts(revenueChange: number, cashChange: number, inventoryChange:
 type ManagementQuestion = { category: string; question: string };
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+const cogsGroups = [/^cogs$/, /^costofgoodssold$/, /^costofsales$/, /^costofrevenue$/];
+const cogsLabels = [/^(?:total )?cogs$/, /^total cost of goods sold$/, /^cost of goods sold$/, /^total cost of sales$/, /^cost of sales$/, /^total cost of revenue$/, /^cost of revenue$/];
+
+function reportedCogsRow(rows: ReportNode[]) {
+  const totals = rows.filter(row => row.type === "Section" &&
+    (cogsGroups.some(pattern => pattern.test(clean(row.group))) ||
+      cogsLabels.some(pattern => pattern.test(clean(row.label)))));
+  const candidates = totals.length ? totals : rows.filter(row =>
+    row.type === "Data" && cogsLabels.some(pattern => pattern.test(clean(row.label))));
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+function reportedSum(row: ReportNode | null | undefined, count: number): number | null {
+  const amounts = Array.from({ length: count }, (_, index) => reportedAmount(row?.cells[index]));
+  return amounts.every((amount): amount is number => amount !== null)
+    ? amounts.reduce((sum, amount) => sum + amount, 0) : null;
+}
 
 function sumDailyMetric(rows: ReportNode[], groupPatterns: RegExp[], labelPatterns: RegExp[], dayCount: number, fallbackPatterns?: RegExp[]): number {
   const series = pickSeries(rows, groupPatterns, labelPatterns, dayCount)
@@ -419,8 +437,6 @@ function buildDayMatchedComparison(mtdCurrent: any, mtdPrevious: any): MtdCompar
   const metric = (rows: ReportNode[], dayCount: number, groups: RegExp[], labels: RegExp[], fallback?: RegExp[]) => sumDailyMetric(rows, groups, labels, dayCount, fallback);
   const revenueGroups = [/^income$/, /^revenue$/, /^sales$/];
   const revenueLabels = [/^total income$/, /^total revenue$/, /^net revenue$/, /^total sales$/, /^net sales$/];
-  const cogsGroups = [/^cogs$/, /^costofgoodssold$/, /^costofsales$/, /^costofrevenue$/];
-  const cogsLabels = [/^total cost of goods sold$/, /^cost of goods sold$/, /^cost of sales$/, /^cost of revenue$/];
   const expenseGroups = [/^expenses$/, /^operatingexpenses$/];
   const expenseLabels = [/^total operating expenses$/, /^operating expenses$/, /^total expenses$/, /^expenses$/];
   const netGroups = [/^netincome$/, /^netoperatingincome$/];
@@ -443,8 +459,10 @@ function buildDayMatchedComparison(mtdCurrent: any, mtdPrevious: any): MtdCompar
   const previousRevenue = metric(previousRows, previousPeriods.length, revenueGroups, revenueLabels, [/revenue/, /^sales$/]);
   if (currentRevenue === 0 && previousRevenue === 0) return null;
 
-  const currentCogs = metric(currentRows, currentPeriods.length, cogsGroups, cogsLabels);
-  const previousCogs = metric(previousRows, previousPeriods.length, cogsGroups, cogsLabels);
+  const currentProfit = grossResult(reportedSum(pickSeriesRow(currentRows, revenueGroups, revenueLabels), currentPeriods.length),
+    reportedSum(reportedCogsRow(currentRows), currentPeriods.length)).profit;
+  const priorProfit = grossResult(reportedSum(pickSeriesRow(previousRows, revenueGroups, revenueLabels), previousPeriods.length),
+    reportedSum(reportedCogsRow(previousRows), previousPeriods.length)).profit;
   const currentExpense = metric(currentRows, currentPeriods.length, expenseGroups, expenseLabels, [/expense/]);
   const previousExpense = metric(previousRows, previousPeriods.length, expenseGroups, expenseLabels, [/expense/]);
   const currentNet = netMetric(currentRows, currentPeriods.length);
@@ -457,7 +475,7 @@ function buildDayMatchedComparison(mtdCurrent: any, mtdPrevious: any): MtdCompar
     currentLabel: monthLabel(now, currentPeriods.length),
     previousLabel: monthLabel(prevMonth, previousPeriods.length),
     revenue: compare(currentRevenue, previousRevenue),
-    grossProfit: compare(currentRevenue - currentCogs, previousRevenue - previousCogs),
+    ...(currentProfit !== null && priorProfit !== null ? { grossProfit: compare(currentProfit, priorProfit) } : {}),
     operatingExpense: compare(currentExpense, previousExpense),
     netIncome: compare(currentNet, previousNet),
   };
@@ -767,15 +785,15 @@ function buildKpiBreakdowns(args: {
   pnlRows: ReportNode[];
   activePeriods: string[];
   activeRevenue: number[];
-  activeCogs: number[];
-  activeGrossProfit: number[];
+  grossResults: ReturnType<typeof grossResult>[];
+  comparable: boolean;
   balanceRows: ReportNode[];
   balancePeriods: string[];
   cashByPeriod: Map<string, number>;
   inventoryByPeriod: Map<string, number>;
   netIncome: number[] | null;
 }): KpiBreakdowns {
-  const { pnlRows, activePeriods, activeRevenue, activeCogs, activeGrossProfit, balanceRows, balancePeriods, cashByPeriod, netIncome } = args;
+  const { pnlRows, activePeriods, activeRevenue, grossResults, comparable, balanceRows, balancePeriods, cashByPeriod, netIncome } = args;
   const currentIndex = activePeriods.length - 1;
   const previousIndex = currentIndex - 1;
   if (currentIndex < 0) return {};
@@ -803,14 +821,20 @@ function buildKpiBreakdowns(args: {
       ? revenueRows[0].label + " is the largest reported revenue stream at " + currency.format(revenueRows[0].current) + "; the breakdown shows the complete-month mix."
       : "No revenue streams were reported for the latest complete month.";
 
-  const currentCogs = activeCogs[currentIndex] || 0;
-  const previousCogs = previousIndex >= 0 ? activeCogs[previousIndex] || 0 : 0;
-  const currentGrossProfit = activeGrossProfit[currentIndex] || 0;
-  const previousGrossProfit = previousIndex >= 0 ? activeGrossProfit[previousIndex] || 0 : 0;
-  const currentMargin = currentRevenue ? (currentGrossProfit / currentRevenue) * 100 : 0;
-  const marginInsight = currentCogs === 0
-    ? "Gross margin is " + formatPercent(currentMargin) + " because no COGS is recorded in " + periodLabel + "."
-    : "Gross margin is " + formatPercent(currentMargin) + " based on reported revenue of " + currency.format(currentRevenue) + " and COGS of " + currency.format(currentCogs) + ".";
+  const gross = grossResults[currentIndex];
+  const priorGross = comparable ? grossResults[previousIndex] : undefined;
+  const margin = gross.margin !== null && gross.revenue !== null && gross.cogs !== null && gross.profit !== null ? {
+    title: "Margin walk",
+    periodLabel,
+    previousPeriodLabel: comparable ? previousPeriodLabel ?? undefined : undefined,
+    variant: "walk" as const,
+    rows: [
+      { label: "Revenue", current: gross.revenue, previous: priorGross?.revenue ?? null },
+      { label: "Less: COGS", current: gross.cogs, previous: priorGross?.cogs ?? null },
+      { label: "= Gross profit", current: gross.profit, previous: priorGross?.profit ?? null },
+    ],
+    insight: `Gross margin is ${formatPercent(gross.margin)} based on reported revenue of ${currency.format(gross.revenue)} and COGS of ${currency.format(gross.cogs)}.`,
+  } : undefined;
 
   const liquidCashPattern = [/^checking$/, /^savings$/, /^cash$/, /^cash on hand$/, /^undeposited funds$/];
   const currentBalanceIndex = balancePeriods.indexOf(periodLabel);
@@ -858,17 +882,7 @@ function buildKpiBreakdowns(args: {
 
   return {
     revenue: { title: "By revenue stream", periodLabel, variant: "bars", rows: revenueRows, insight: revenueInsight },
-    margin: {
-      title: "Margin walk",
-      periodLabel,
-      variant: "walk",
-      rows: [
-        { label: "Revenue", current: currentRevenue, previous: previousRevenue },
-        { label: "Less: COGS", current: currentCogs, previous: previousCogs },
-        { label: "= Gross profit", current: currentGrossProfit, previous: previousGrossProfit },
-      ],
-      insight: marginInsight,
-    },
+    margin,
     cash: {
       title: "By account",
       periodLabel,
@@ -1085,18 +1099,8 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const revenueRow = pickSeriesRow(pnlRows, revenueGroups, revenueLabels);
   const revenueFallback = [/revenue/, /^sales$/];
   const revenue = revenueRow?.values ?? sumDataRows(pnlRows, revenueFallback, pnlPeriods.length);
-  const cogsGroups = [/^cogs$/, /^costofgoodssold$/, /^costofsales$/, /^costofrevenue$/];
-  const cogsLabels = [/^total cost of goods sold$/, /^cost of goods sold$/, /^cost of sales$/, /^cost of revenue$/];
-  const cogsRow = pickSeriesRow(pnlRows, cogsGroups, cogsLabels);
-  // The calculation picker skips all-zero rows. Keep the raw subtotal for
-  // availability so an explicit zero can be distinguished from a blank.
-  const reportedCogsRow = cogsRow ?? pnlRows.find(row =>
-    row.type === "Section" && cogsGroups.some(pattern => pattern.test(clean(row.group)))
-  ) ?? pnlRows.find(row =>
-    row.type !== "Header" && cogsLabels.some(pattern => pattern.test(clean(row.label)))
-  );
-  const hasReportedCogs = (index: number) => reportedAmount(reportedCogsRow?.cells[index]) !== null;
-  const cogs = cogsRow?.values ?? Array.from({ length: pnlPeriods.length }, () => 0);
+  const cogsSource = reportedCogsRow(pnlRows);
+  const cogs = cogsSource?.values ?? Array.from({ length: pnlPeriods.length }, () => 0);
   const hasReportedRevenue = (index: number) => {
     if (index < 0) return false;
     if (revenueRow) return reportedAmount(revenueRow.cells[index]) !== null;
@@ -1126,7 +1130,6 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   };
   const reportedNetAt = (index: number) => alignedPnlPeriod(index) ? reportedAmount(reportedNetCells?.[index + 1]?.value) : null;
   const netIncome = pickSeries(pnlRows, [/^netincome$/, /^netoperatingincome$/], [/^net income$/, /^net operating income$/], pnlPeriods.length);
-  const grossProfit = pnlPeriods.map((_, index) => (revenue[index] || 0) - (cogs[index] || 0));
 
   const dataIndex = latestPopulatedIndex([revenue, cogs, expenses]);
   if (dataIndex < 0) throw new Error("QuickBooks is connected, but ClearCFO could not identify a non-zero income or expense period in the returned P&L.");
@@ -1135,9 +1138,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   if (endIndex > 0 && isPartialCurrentMonth(pnlPeriods[endIndex])) endIndex -= 1;
   const activePeriods = pnlPeriods.slice(0, endIndex + 1);
   const activeRevenue = revenue.slice(0, endIndex + 1);
-  const activeCogs = cogs.slice(0, endIndex + 1);
   const activeExpenses = expenses.slice(0, endIndex + 1);
-  const activeGrossProfit = grossProfit.slice(0, endIndex + 1);
 
   const balancePeriods = reportPeriods(balanceSheet);
   const balanceRows = collectRows(balanceSheet?.Rows, balancePeriods.length);
@@ -1173,12 +1174,14 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const periodComparison = alignedPnlPeriod(current) && alignedPnlPeriod(previous) &&
     comparableFinancialPeriods(activePeriods);
   const hasSnapshotRevenue = (index: number) => alignedPnlPeriod(index) && hasReportedRevenue(index);
-  const hasSnapshotMargin = (index: number) => hasSnapshotRevenue(index) && activeRevenue[index] !== 0 && hasReportedCogs(index);
-
+  const grossResults = activePeriods.map((_, index) => grossResult(
+    hasSnapshotRevenue(index) ? activeRevenue[index] : null,
+    alignedPnlPeriod(index) ? reportedAmount(cogsSource?.cells[index]) : null,
+  ));
+  const currentGross = grossResults[current];
+  const priorGross = periodComparison ? grossResults[previous] : undefined;
   const currentRevenue = activeRevenue[current] || 0;
   const previousRevenue = previous >= 0 ? activeRevenue[previous] || 0 : 0;
-  const currentGrossProfit = activeGrossProfit[current] || 0;
-  const previousGrossProfit = previous >= 0 ? activeGrossProfit[previous] || 0 : 0;
   const currentCash = Number.isFinite(cashAligned[current]) ? cashAligned[current] : 0;
   const previousCash = previous >= 0 && Number.isFinite(cashAligned[previous]) ? cashAligned[previous] : 0;
   const currentInventory = Number.isFinite(inventoryAligned[current]) ? inventoryAligned[current] : 0;
@@ -1187,20 +1190,20 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const previousExpense = previous >= 0 ? activeExpenses[previous] || 0 : 0;
 
   const revenueChange = previous >= 0 ? changePercent(currentRevenue, previousRevenue) : Number.NaN;
-  const grossMargin = currentRevenue ? (currentGrossProfit / currentRevenue) * 100 : 0;
-  const previousMargin = previous >= 0 && previousRevenue ? (previousGrossProfit / previousRevenue) * 100 : Number.NaN;
-  const marginChange = Number.isFinite(previousMargin) ? grossMargin - previousMargin : Number.NaN;
+  const grossMargin = currentGross.margin ?? Number.NaN;
+  const marginChange = currentGross.margin !== null && priorGross?.margin != null
+    ? currentGross.margin - priorGross.margin : Number.NaN;
   const cashChange = previous >= 0 && Number.isFinite(cashAligned[current]) && Number.isFinite(cashAligned[previous]) ? changePercent(currentCash, previousCash) : Number.NaN;
   const inventoryChange = previous >= 0 && Number.isFinite(inventoryAligned[current]) && Number.isFinite(inventoryAligned[previous]) ? changePercent(currentInventory, previousInventory) : Number.NaN;
   const expenseChange = previous >= 0 ? changePercent(currentExpense, previousExpense) : Number.NaN;
-  const previousCogs = previous >= 0 ? activeCogs[previous] || 0 : 0;
-  const currentCogsValue = activeCogs[current] || 0;
+  const previousCogs = priorGross?.cogs ?? Number.NaN;
+  const currentCogsValue = currentGross.cogs ?? Number.NaN;
   const drivers = buildDrivers(revenueChange, marginChange, cashChange, inventoryChange, expenseChange, previousCogs, currentCogsValue, previousExpense, currentExpense, previousCash, currentCash, previousInventory, currentInventory, currentRevenue, previousRevenue, { previous: activePeriods[previous], current: activePeriods[current] });
-  const operatingIncome = currentGrossProfit - currentExpense;
+  const operatingIncome = currentGross.profit !== null ? currentGross.profit - currentExpense : undefined;
   const lossDriver = operatingLossDriver(operatingIncome, currentRevenue);
   if (lossDriver) drivers.push(lossDriver);
   const classificationReview = buildClassificationReview(pnlRows, currentRevenue, currentCogsValue, currentExpense);
-  const pnlReconciliation = findPnlReconciliationIssue(pnlRows, activePeriods, activeRevenue, activeCogs, activeExpenses, netIncome);
+  const pnlReconciliation = findPnlReconciliationIssue(pnlRows, activePeriods, activeRevenue, grossResults.map(result => result.profit), activeExpenses, activePeriods.map((_, index) => reportedNetAt(index)));
   const ratioResult = buildRatios({
     balanceRows,
     balancePeriods,
@@ -1270,16 +1273,16 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     cashFlowStatement: detailReports.cashFlowStatement,
     previousConstraint: previousCashSqueeze,
   });
-  const marginErosion = detectMarginErosion({
+  const marginErosion = comparableFinancialPeriods(activePeriods.slice(-3)) && activePeriods.length >= 3 ? detectMarginErosion({
     periods: activePeriods,
     revenue: activeRevenue,
-    grossMargin: activeRevenue.map((value, index) => value ? (activeGrossProfit[index] / value) * 100 : Number.NaN),
+    grossMargin: grossResults.map(result => result.margin ?? Number.NaN),
     profitAndLossDetail: detailReports.profitAndLossDetail,
-    previousConstraint: previousMarginErosion,
-  });
+    previousConstraint: grossResults.slice(-3).every(result => result.margin !== null) ? previousMarginErosion : null,
+  }) : null;
   const emergingConstraints = [emergingConstraint, marginErosion].filter((constraint): constraint is EmergingConstraint => Boolean(constraint));
 
-  const kpiBreakdowns = buildKpiBreakdowns({ pnlRows, activePeriods, activeRevenue, activeCogs, activeGrossProfit, balanceRows, balancePeriods, cashByPeriod, inventoryByPeriod, netIncome });
+  const kpiBreakdowns = buildKpiBreakdowns({ pnlRows, activePeriods, activeRevenue, grossResults, comparable: periodComparison, balanceRows, balancePeriods, cashByPeriod, inventoryByPeriod, netIncome });
   const latestBalanceLabel = balancePeriods[balancePeriods.length - 1] || activePeriods[current];
   const hasNewerLiveCashColumn = latestBalanceLabel !== activePeriods[current] && cashByPeriod.has(latestBalanceLabel);
   const liveCashLabel = hasNewerLiveCashColumn ? latestBalanceLabel : activePeriods[current];
@@ -1297,7 +1300,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
 
   const trendSeries: Series[] = [
     { name: "Revenue", values: activeRevenue.slice(-12), periods: activePeriods.slice(-12) },
-    { name: "Gross Margin", values: activePeriods.slice(-12).map((_, index) => { const sourceIndex = Math.max(0, activePeriods.length - Math.min(12, activePeriods.length)) + index; return hasSnapshotMargin(sourceIndex) ? (activeGrossProfit[sourceIndex] / activeRevenue[sourceIndex]) * 100 : null; }), periods: activePeriods.slice(-12) },
+    { name: "Gross Margin", values: grossResults.slice(-12).map(result => result.margin), periods: activePeriods.slice(-12) },
     { name: "Operating Expenses", values: activeExpenses.slice(-12), periods: activePeriods.slice(-12) },
     { name: "Cash Position", values: cashAligned.slice(-12), periods: activePeriods.slice(-12) },
     { name: "Inventory", values: inventoryAligned.slice(-12), periods: activePeriods.slice(-12) },
@@ -1320,16 +1323,17 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     liveCashNote,
     inventory: currentInventory,
     inventoryChange,
-    grossProfit: currentGrossProfit,
+    grossProfit: currentGross.profit ?? undefined,
     reportedNetIncome: { current: reportedNetAt(current), previous: periodComparison ? reportedNetAt(previous) : null },
     reportingCurrency: typeof currencyCode === "string" ? currencyCode : undefined,
     snapshotEvidenceVersion: SNAPSHOT_EVIDENCE_VERSION,
+    marginEvidenceVersion: MARGIN_EVIDENCE_VERSION,
     snapshotAvailability: {
       periodComparison,
       revenue: hasSnapshotRevenue(current),
       revenueComparison: periodComparison && hasSnapshotRevenue(previous),
-      grossMargin: hasSnapshotMargin(current),
-      grossMarginComparison: periodComparison && hasSnapshotMargin(previous),
+      grossMargin: currentGross.margin !== null,
+      grossMarginComparison: priorGross?.margin != null,
     },
     operatingIncome,
     operatingExpense: currentExpense,
@@ -1360,7 +1364,8 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     kpiBreakdowns,
     emergingConstraints,
     unknowns: [
-
+      ...(currentGross.cogs === null ? ["QuickBooks did not report usable COGS for the current period."] : []),
+      ...(priorGross?.cogs === null ? ["QuickBooks did not report usable COGS for the comparison period."] : []),
       ...ratioResult.unknowns,
       ...(cashSeries ? [] : ["QuickBooks did not return a cash balance series for the requested periods."]),
       ...(inventory ? [] : ["QuickBooks did not return an inventory balance series for the requested periods."]),

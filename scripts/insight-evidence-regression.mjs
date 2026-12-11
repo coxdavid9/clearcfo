@@ -96,7 +96,9 @@ const healthy = applyEvidencePolicy({ actions: [] }, { financialSnapshot: { oper
 assert.equal(healthy.actions.length, 0);
 
 // Exercise the QuickBooks builder too, using the same reported costs.
-const constraintsUrl = dataUrl(compile(await read("../src/lib/briefing/emerging-constraints.ts")));
+const constraintsUrl = dataUrl(compile(await read("../src/lib/briefing/emerging-constraints.ts"))
+  .replace('from "./cash-evidence"', `from "${cashEvidenceUrl}"`)
+  .replace('from "./periods"', `from "${periodsUrl}"`));
 const qbJs = compile(await read("../src/lib/quickbooks-briefing.ts"))
   .replace('from "./briefing/periods"', `from "${periodsUrl}"`)
   .replace('from "./briefing/snapshot-evidence"', `from "${snapshotEvidenceUrl}"`)

@@ -1,3 +1,4 @@
+import { withVerifiedMarginEvidence } from "../briefing/snapshot-evidence";
 import type { BriefingData, FinancialDriver } from "../briefing/engine";
 import type { Alert } from "./engine";
 import { escapeHtml, sanitizeHeader } from "../email-helpers";
@@ -80,7 +81,8 @@ export function buildAlertEmail(companyName: string, alerts: Alert[], stillActiv
 function driverText(driver: FinancialDriver): string {
   return "• " + driver.title + ": " + driver.observation;
 }
-export function buildWeeklyReportEmail(companyName: string, briefing: BriefingData): EmailTemplate {
+export function buildWeeklyReportEmail(companyName: string, sourceBriefing: BriefingData): EmailTemplate {
+  const briefing = withVerifiedMarginEvidence(sourceBriefing);
   const safeCompany = sanitizeHeader(companyName || briefing.companyName || "Your business");
   const biggest = briefing.drivers?.[0];
   const risks = (briefing.drivers || []).filter((driver) => driver.severity === "High" && driver !== biggest).slice(0, 3);
@@ -89,6 +91,8 @@ export function buildWeeklyReportEmail(companyName: string, briefing: BriefingDa
   const relationships = (briefing.relationships || []).filter((item) => /up|grew|growth|improv|strong|positive/i.test(item)).slice(0, 2);
   const opportunityLines = opportunities.map(driverText).concat(relationships.map((item) => "• " + item)).slice(0, 2);
   const mtd = briefing.mtdComparison;
+  const mtdProfit = mtd?.grossProfit
+    ? money(mtd.grossProfit.current) + " (" + pct(mtd.grossProfit.change) + ")" : "Unavailable";
   const subject = "Your weekly CFO report — " + safeCompany;
   const textParts = [
     "Your weekly CFO report — " + (companyName || "Your business"), "",
@@ -106,7 +110,7 @@ export function buildWeeklyReportEmail(companyName: string, briefing: BriefingDa
   if (mtd) {
     textParts.push("", "MONTH-TO-DATE", mtd.currentLabel + " vs " + mtd.previousLabel,
       "Revenue: " + money(mtd.revenue.current) + " (" + pct(mtd.revenue.change) + ")",
-      "Gross profit: " + money(mtd.grossProfit.current) + " (" + pct(mtd.grossProfit.change) + ")",
+      "Gross profit: " + mtdProfit,
       "Operating expense: " + money(mtd.operatingExpense.current) + " (" + pct(mtd.operatingExpense.change) + ")",
       "Net income: " + money(mtd.netIncome.current) + " (" + pct(mtd.netIncome.change) + ")");
   }
@@ -118,7 +122,7 @@ export function buildWeeklyReportEmail(companyName: string, briefing: BriefingDa
     '<div style="margin-top:24px;padding:18px;background:#f8fafc;border-radius:12px"><h3 style="margin:0 0 10px;font-size:17px">Month-to-date</h3>' +
     '<p style="margin:4px 0;color:#475569">' + escapeHtml(mtd.currentLabel) + " vs " + escapeHtml(mtd.previousLabel) + "</p>" +
     '<p style="margin:8px 0"><strong>Revenue:</strong> ' + money(mtd.revenue.current) + " (" + pct(mtd.revenue.change) + ")</p>" +
-    '<p style="margin:8px 0"><strong>Gross profit:</strong> ' + money(mtd.grossProfit.current) + " (" + pct(mtd.grossProfit.change) + ")</p>" +
+    '<p style="margin:8px 0"><strong>Gross profit:</strong> ' + mtdProfit + "</p>" +
     '<p style="margin:8px 0"><strong>Operating expense:</strong> ' + money(mtd.operatingExpense.current) + " (" + pct(mtd.operatingExpense.change) + ")</p>" +
     '<p style="margin:8px 0"><strong>Net income:</strong> ' + money(mtd.netIncome.current) + " (" + pct(mtd.netIncome.change) + ")</p></div>" : "";
   const html = shell(safeCompany,

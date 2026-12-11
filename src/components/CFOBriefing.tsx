@@ -8,7 +8,7 @@ import PlanSelection from "./PlanSelection";
 import EmergingConstraintsCard from "./EmergingConstraintsCard";
 import BriefingCashFlow from "./BriefingCashFlow";
 import { formatCashEvidence } from "../lib/briefing/cash-evidence";
-import { cashDeclineQuestion, resolveSnapshotEvidence, verifyCashComparison, SNAPSHOT_EVIDENCE_VERSION } from "../lib/briefing/snapshot-evidence";
+import { cashDeclineQuestion, resolveSnapshotEvidence, verifyCashComparison, hasCurrentMarginEvidence, withVerifiedMarginEvidence, SNAPSHOT_EVIDENCE_VERSION } from "../lib/briefing/snapshot-evidence";
 import { briefingGuidance } from "../lib/briefing/briefing-priorities";
 import {
   type BriefingData,
@@ -73,7 +73,21 @@ function KpiDrilldown({ breakdown }: { breakdown?: NonNullable<BriefingData["kpi
         ) : null
       ) : (
         <div className="mt-4 space-y-2">
-          {breakdown.rows.map((row) => <div key={row.label} className="flex items-center justify-between gap-3 border-b border-slate-100 py-2 last:border-0"><p className="text-sm font-medium text-slate-700">{row.label}</p><p className="text-sm font-semibold tabular-nums text-slate-900">{currency.format(row.current)}</p></div>)}
+          {breakdown.previousPeriodLabel && (
+            <div className="grid grid-cols-[minmax(0,1fr)_5.5rem_5.5rem] gap-3 text-right text-xs text-slate-600">
+              <span />
+              <span>{breakdown.periodLabel}</span>
+              <span>{breakdown.previousPeriodLabel}</span>
+            </div>
+          )}
+          {breakdown.rows.map(row => (
+            <div key={row.label} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-b border-slate-100 py-2 text-sm last:border-0"
+              style={breakdown.previousPeriodLabel ? { gridTemplateColumns: "minmax(0,1fr) 5.5rem 5.5rem" } : undefined}>
+              <p className="font-medium text-slate-700">{row.label}</p>
+              <p className="text-right font-semibold tabular-nums text-slate-900">{currency.format(row.current)}</p>
+              {breakdown.previousPeriodLabel && <p className="text-right tabular-nums text-slate-600">{row.previous == null ? "Unavailable" : currency.format(row.previous)}</p>}
+            </div>
+          ))}
         </div>
       )}
       <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50/50 px-4 py-3"><p className="text-sm leading-6 text-slate-700">{breakdown.insight}</p></div>
@@ -84,7 +98,8 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
   const fileRef = useRef<HTMLInputElement>(null);
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const companyIdRef = useRef<string | null>(null);
-  const [data, setData] = useState<BriefingData>(demoMode ? publicDemoBriefing : demoData);
+  const [savedData, setData] = useState<BriefingData>(demoMode ? publicDemoBriefing : demoData);
+  const data = useMemo(() => withVerifiedMarginEvidence(savedData), [savedData]);
   const [liveSource, setLiveSource] = useState<"demo" | "upload" | "quickbooks">("demo");
   const [hasValidAnalysis, setHasValidAnalysis] = useState(demoMode);
   const [isLoading, setIsLoading] = useState(!demoMode);
@@ -131,8 +146,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
     };
   }, [activeMetricKey, data.trendSeries, data.trend, data.periods]);
 
-  const legacyMargin = activeMetricKey === "margin" && data.source !== "demo" &&
-    data.snapshotEvidenceVersion !== SNAPSHOT_EVIDENCE_VERSION;
+  const legacyMargin = activeMetricKey === "margin" && !hasCurrentMarginEvidence(data);
   const trendValues = legacyMargin ? [] : activeMetric.values || [];
   const trendPeriods = activeMetric.periods || [];
   const activeMetricDefinition = useMemo(() => {
@@ -821,7 +835,10 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
               )}
             </div>
             <div className="mt-2 grid grid-cols-4 text-[10px] font-medium text-slate-400">{trendLabelIndices.map((index) => <span key={`${trendPeriods[index] || index}-${index}`} className={index === trendLabelIndices[trendLabelIndices.length - 1] ? "text-right" : index === 0 ? "text-left" : "text-center"}>{trendPeriods[index] || (index === 0 ? "Prior" : "Current")}</span>)}</div>
-            <KpiDrilldown breakdown={legacyMargin ? undefined : activeMetricKey === "cash" && data.source === "quickbooks" && data.kpiBreakdowns?.cash
+            {activeMetricKey === "margin" && snapshotEvidence.margin === null && (
+            <p className="mt-4 text-sm text-slate-600">Margin details are unavailable for the reporting period.</p>
+          )}
+            <KpiDrilldown breakdown={activeMetricKey === "margin" && snapshotEvidence.margin === null ? undefined : activeMetricKey === "cash" && data.source === "quickbooks" && data.kpiBreakdowns?.cash
               ? { ...data.kpiBreakdowns.cash, insight: "Balances shown by reported account." }
               : data.kpiBreakdowns?.[activeMetricKey]} />
           </section>

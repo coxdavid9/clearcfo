@@ -1,5 +1,5 @@
 import { comparableFinancialPeriods, financialPeriod } from "./periods";
-import { SNAPSHOT_EVIDENCE_VERSION } from "./snapshot-evidence";
+import { grossResult, MARGIN_EVIDENCE_VERSION, SNAPSHOT_EVIDENCE_VERSION } from "./snapshot-evidence";
 import { reportedAmount, type CashComparison, type VerifiedCashFlow } from "./cash-evidence";
 import * as XLSX from "xlsx";
 import { operatingLossDriver } from "./evidence-policy";
@@ -34,6 +34,7 @@ export type BriefingData = {
   reportedNetIncome?: { current: number | null; previous: number | null };
   reportingCurrency?: string;
   snapshotEvidenceVersion?: 1;
+  marginEvidenceVersion?: 1;
   snapshotAvailability?: { periodComparison?: boolean; revenue: boolean; revenueComparison: boolean; grossMargin: boolean; grossMarginComparison: boolean };
   previousOperatingExpense?: number;
   attention: number;
@@ -72,11 +73,12 @@ export type FinancialRatio = {
   health: "strong" | "watch" | "attention";
 };
 
-export type KpiBreakdownRow = { label: string; current: number; previous: number };
+export type KpiBreakdownRow = { label: string; current: number; previous: number | null };
 export type KpiBreakdown = {
   title: string;
   periodLabel: string;
   asOfLabel?: string;
+  previousPeriodLabel?: string;
   variant: "bars" | "walk";
   rows: KpiBreakdownRow[];
   insight: string;
@@ -101,7 +103,7 @@ export type MtdComparison = {
   currentLabel: string;
   previousLabel: string;
   revenue: MtdMetricComparison;
-  grossProfit: MtdMetricComparison;
+  grossProfit?: MtdMetricComparison;
   operatingExpense: MtdMetricComparison;
   netIncome: MtdMetricComparison;
 };
@@ -473,13 +475,13 @@ function healthFrom(alerts: string[], drivers: FinancialDriver[]): string {
 
 function buildSustainedTrendDrivers(
   revenueValues: number[],
-  grossProfitValues: number[],
+  grossMargins: (number | null)[],
   labels: string[],
   workbook: XLSX.WorkBook,
 ): FinancialDriver[] {
   const drivers: FinancialDriver[] = [];
   const revenue = revenueValues.slice(-6);
-  const grossProfitValues6 = grossProfitValues.slice(-6);
+  const marginWindow = grossMargins.slice(-6);
   const periods = labels.slice(-6);
   if (revenue.length < 4 || periods.length < 4) return drivers;
 
@@ -551,13 +553,9 @@ function buildSustainedTrendDrivers(
     }
   }
 
-  const margins = revenue.map((value, index) => {
-    const gp = grossProfitValues6[index] ?? 0;
-    return value !== 0 ? (gp / value) * 100 : Number.NaN;
-  }).filter(Number.isFinite);
-
-  if (margins.length >= 4) {
-    const latestMargin = margins[margins.length - 1] ?? 0;
+  const margins = marginWindow.filter((value): value is number => value !== null);
+  const latestMargin = marginWindow.at(-1);
+  if (margins.length >= 4 && latestMargin != null && comparableFinancialPeriods(periods)) {
     const trailingHigh = Math.max(...margins);
     const compression = trailingHigh - latestMargin;
     if (compression >= 2) {
@@ -591,12 +589,6 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
   const operatingIncomeRow = findDataRow(rows, [/^operating income$/i, /^net operating income$/i, /^operating profit(?: \/ loss)?$/i, /^operating loss$/i]);
   const expenseRow = findDataRow(rows, [/^operating expenses$/i, /total operating expenses/i, /^total opex$/i, /^total expenses$/i, /^expenses$/i]);
   const revenueValues = revenueRow ? rowValues(revenueRow, labels.length) : [];
-  const cogsValues = cogsRow ? rowValues(cogsRow, labels.length) : [];
-  const grossProfitValues = grossProfitRow
-    ? rowValues(grossProfitRow, labels.length)
-    : cogsRow
-      ? revenueValues.map((value, index) => value - (cogsValues[index] ?? 0))
-      : [];
   const inventoryValues = inventoryRow ? rowValues(inventoryRow, labels.length) : [];
   const expenseValues = expenseRow ? rowValues(expenseRow, labels.length) : [];
   const currentIndex = Math.max(0, labels.length - 1);
@@ -604,8 +596,6 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
   const hasPreviousPeriod = currentIndex > 0;
   const revenue = revenueValues[currentIndex] ?? valueFromRow(revenueRow || [], ["Revenue", "Total Revenue", "Sales"]);
   const previousRevenue = hasPreviousPeriod ? revenueValues[previousIndex] ?? 0 : 0;
-  const grossProfit = grossProfitValues[currentIndex] ?? 0;
-  const previousGrossProfit = hasPreviousPeriod ? grossProfitValues[previousIndex] ?? 0 : 0;
   const cashComparison = compareExcelCash(cashPoints);
   const cash = cashComparison?.closing.value ?? Number.NaN;
   const previousCash = cashComparison?.opening?.value;
@@ -640,25 +630,21 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
   const priorColumnIsAligned = hasPreviousPeriod && currentColumnIsAligned &&
     periodColumns.at(-2) === valueIndex - 1 && comparableFinancialPeriods(periodColumns.map(index => rows[headerIndex][index]));
   const comparisonRevenue = priorColumnIsAligned ? reportedCell(revenueRow, valueIndex - 1) ?? undefined : undefined;
-  const comparisonGrossProfit = priorColumnIsAligned ? reportedCell(grossProfitRow, valueIndex - 1) ?? undefined : undefined;
-  const comparisonCogs = priorColumnIsAligned ? reportedCell(cogsRow, valueIndex - 1) ?? undefined : undefined;
-  const reportedOperatingIncome = numericCell(operatingIncomeRow?.[valueIndex]);
-  const reportedGrossProfit = numericCell(grossProfitRow?.[valueIndex]);
-  const suppliedRevenue = numericCell(revenueRow?.[valueIndex]);
-  const suppliedCogs = numericCell(cogsRow?.[valueIndex]);
-  const suppliedGrossProfit = reportedGrossProfit ?? (suppliedRevenue !== undefined && suppliedCogs !== undefined ? suppliedRevenue - suppliedCogs : undefined);
-  const suppliedExpense = numericCell(expenseRow?.[valueIndex]);
   const snapshotRevenue = reportedCell(revenueRow, valueIndex);
-  const snapshotCogs = reportedCell(cogsRow, valueIndex);
-  const snapshotGrossProfit = reportedCell(grossProfitRow, valueIndex) ??
-    (snapshotRevenue !== null && snapshotCogs !== null ? snapshotRevenue - snapshotCogs : null);
+  const grossAt = (column: number) => grossResult(
+    reportedCell(revenueRow, column), reportedCell(cogsRow, column), reportedCell(grossProfitRow, column),
+  );
+  const grossMargins = labels.map((_, index) => sourceColumnIsAligned(index) ? grossAt(index + 1).margin : null);
+  const currentGross = labels.length === 0 || currentColumnIsAligned ? grossAt(valueIndex) : null;
+  const previousMargin = priorColumnIsAligned ? grossMargins[currentIndex - 1] : null;
+  const grossProfit = currentGross?.profit ?? undefined;
+  const suppliedExpense = reportedCell(expenseRow, valueIndex);
   const operatingIncome = operatingIncomeRow
-    ? reportedOperatingIncome
-    : suppliedGrossProfit !== undefined && suppliedExpense !== undefined ? suppliedGrossProfit - suppliedExpense : undefined;
+    ? numericCell(operatingIncomeRow[valueIndex])
+    : grossProfit !== undefined && suppliedExpense !== null ? grossProfit - suppliedExpense : undefined;
   const revenueChange = changePercent(revenue, previousRevenue);
-  const margin = revenue !== 0 ? (grossProfit / revenue) * 100 : 0;
-  const previousMargin = hasPreviousPeriod && previousRevenue !== 0 ? (previousGrossProfit / previousRevenue) * 100 : Number.NaN;
-  const marginChange = Number.isFinite(previousMargin) ? margin - previousMargin : Number.NaN;
+  const margin = currentGross?.margin ?? Number.NaN;
+  const marginChange = previousMargin != null && Number.isFinite(margin) ? margin - previousMargin : Number.NaN;
   const cashChange = previousCash === undefined ? Number.NaN : changePercent(cash, previousCash);
   const inventoryChange = changePercent(inventory, previousInventory);
   const expenseChange = changePercent(expense, previousExpense);
@@ -683,7 +669,7 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
       managementQuestion: "What caused the expense spike, and was it a one-time cost or something that could recur?",
     });
   }
-  const sustainedDrivers = buildSustainedTrendDrivers(revenueValues, grossProfitValues, labels, workbookForSeries);
+  const sustainedDrivers = buildSustainedTrendDrivers(revenueValues, grossMargins, labels, workbookForSeries);
   const allDrivers = [...drivers, ...sustainedDrivers].sort((a, b) => b.impact - a.impact).slice(0, 8);
   const alerts = buildAlerts(revenueChange, cashChange, inventoryChange, expenseChange);
   const trend = safeTrend(revenueValues, labels);
@@ -703,18 +689,18 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
     inventory,
     inventoryChange,
     operatingExpense: expense,
-    grossProfit: suppliedGrossProfit,
+    grossProfit,
     reportedNetIncome: currentColumnIsAligned
       ? { current: netIncomeAt(valueIndex), previous: netIncomeAt(priorColumnIsAligned ? valueIndex - 1 : undefined) }
       : undefined,
     snapshotEvidenceVersion: SNAPSHOT_EVIDENCE_VERSION,
+    marginEvidenceVersion: MARGIN_EVIDENCE_VERSION,
     snapshotAvailability: {
       periodComparison: priorColumnIsAligned,
       revenue: snapshotRevenue !== null && (labels.length === 0 || currentColumnIsAligned) && snapshotRevenue === revenue,
       revenueComparison: comparisonRevenue !== undefined && comparisonRevenue === previousRevenue,
-      grossMargin: (labels.length === 0 || currentColumnIsAligned) && snapshotRevenue !== null && snapshotRevenue !== 0 && snapshotGrossProfit === grossProfit,
-      grossMarginComparison: comparisonRevenue !== undefined && comparisonRevenue !== 0 &&
-        (comparisonGrossProfit ?? (comparisonCogs === undefined ? undefined : comparisonRevenue - comparisonCogs)) === previousGrossProfit,
+      grossMargin: Number.isFinite(margin),
+      grossMarginComparison: previousMargin != null,
     },
     operatingIncome,
     previousOperatingExpense: previousExpense,
@@ -737,16 +723,7 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
         { name: "Revenue", values: trend.values, periods: trend.labels },
         {
           name: "Gross Margin",
-          values: labels.map((_, index) => {
-            if (!sourceColumnIsAligned(index)) return null;
-            const revenueValue = reportedCell(revenueRow, index + 1);
-            const cogsValue = reportedCell(cogsRow, index + 1);
-            const grossProfitValue = reportedCell(grossProfitRow, index + 1) ??
-              (revenueValue !== null && cogsValue !== null ? revenueValue - cogsValue : null);
-            return revenueValue !== null && revenueValue !== 0 && grossProfitValue !== null &&
-              revenueValue === revenueValues[index] && grossProfitValue === grossProfitValues[index]
-              ? (grossProfitValue / revenueValue) * 100 : null;
-          }),
+          values: grossMargins,
           periods: labels,
         },
       ];

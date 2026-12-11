@@ -1,3 +1,6 @@
+import { reportedAmount } from "./cash-evidence";
+import { financialPeriod } from "./periods";
+
 export type ConstraintStatus = "emerging" | "worsening" | "stable" | "easing" | "resolved";
 export type ConstraintConfidence = "High" | "Medium";
 export type ConstraintDataCompleteness = "complete" | "partial" | "insufficient";
@@ -25,6 +28,7 @@ export type EmergingConstraint = {
 type ReportRow = {
   label: string;
   values: number[];
+  reportedValues: (number | null)[];
   group: string;
   type: string;
 };
@@ -93,6 +97,7 @@ function collectRows(node: any, output: ReportRow[] = []): ReportRow[] {
     output.push({
       label: String(cells[0]?.value || "").trim(),
       values: cells.slice(1).map((cell: any) => toNumber(cell?.value)),
+      reportedValues: cells.slice(1).map((cell: any) => reportedAmount(cell?.value)),
       group: String(node.group || ""),
       type: String(node.type || ""),
     });
@@ -291,12 +296,22 @@ export function detectMarginErosion(input: MarginErosionInput): EmergingConstrai
     return null;
   }
 
-  const rows = cogsRows(input.profitAndLossDetail);
-  const cogsBreadthAvailable = rows.length > 0;
-  const cogsChanges = rows.map((row) => ({
-    label: row.label,
-    change: (row.values[currentIndex] || 0) - (row.values[twoBackIndex] || 0),
-  })).filter((row) => row.change > 0);
+  const detail = input.profitAndLossDetail;
+  const detailColumn = (period: string) => {
+    const key = financialPeriod(period)?.end;
+    const matches = (detail?.Columns?.Column ?? []).slice(1).flatMap((column: any, index: number) =>
+      key !== undefined && financialPeriod(column?.ColTitle)?.end === key ? [index] : []);
+    return matches.length === 1 ? matches[0] : -1;
+  };
+  const firstColumn = detailColumn(input.periods[twoBackIndex]);
+  const lastColumn = detailColumn(input.periods[currentIndex]);
+  const costMovements = cogsRows(detail).flatMap(row => {
+    const prior = row.reportedValues[firstColumn];
+    const current = row.reportedValues[lastColumn];
+    return prior == null || current == null ? [] : [{ label: row.label, change: current - prior }];
+  });
+  const cogsBreadthAvailable = costMovements.length > 0;
+  const cogsChanges = costMovements.filter(row => row.change > 0);
   const cogsBreadthPassed = cogsChanges.length > 0;
   const cogsBreadthDetail = cogsBreadthAvailable
     ? cogsBreadthPassed
@@ -307,8 +322,8 @@ export function detectMarginErosion(input: MarginErosionInput): EmergingConstrai
   const grossProfitTwoBack = revenue[twoBackIndex] * (grossMargin[twoBackIndex] / 100);
   const grossProfitCurrent = revenue[currentIndex] * (grossMargin[currentIndex] / 100);
   const grossProfitDecline = Math.max(0, grossProfitTwoBack - grossProfitCurrent);
-  const oneTimeRows = rows.filter((row) => /one[ -]?time|unusual|non[- ]?recurring|nonrecurring|special charge/i.test(row.label) && ((row.values[currentIndex] || 0) - (row.values[twoBackIndex] || 0)) > 0);
-  const oneTimeExplains = oneTimeRows.some((row) => ((row.values[currentIndex] || 0) - (row.values[twoBackIndex] || 0)) >= grossProfitDecline);
+  const oneTimeRows = cogsChanges.filter(row => /one[ -]?time|unusual|non[- ]?recurring|nonrecurring|special charge/i.test(row.label));
+  const oneTimeExplains = oneTimeRows.some(row => row.change >= grossProfitDecline);
   const oneTimeCheckAvailable = cogsBreadthAvailable;
   if (oneTimeExplains) return null;
 

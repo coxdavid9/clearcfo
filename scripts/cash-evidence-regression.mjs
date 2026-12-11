@@ -441,3 +441,90 @@ const misalignedSnapshot = resolveSnapshotEvidence(buildQuickBooksBriefing(misal
 assert.equal(misalignedSnapshot.revenue, null);
 assert.equal(misalignedSnapshot.comparisonPeriod, undefined);
 console.log("PASS: Saved evidence, missing values, point-in-time cash, and aligned non-overlapping reporting periods");
+
+const { withVerifiedMarginEvidence } = await import("../src/lib/briefing/snapshot-evidence.ts");
+for (const [priorCost, currentCost, expectedPrior, expectedCurrent, expectedChange] of [
+  ["", "", null, null, null],
+  ["0", "", 100, null, null],
+  ["", "0", null, 100, null],
+  ["", "60", null, 60, null],
+  ["0", "60", 100, 60, -40],
+  ["60", "0", 40, 100, 60],
+  ["0", "0", 100, 100, 0],
+]) {
+  const report = structuredClone(pnl);
+  report.Rows.Row[0].Summary.ColData[2].value = "150";
+  const subtotal = section("COGS", currentCost, undefined, priorCost);
+  subtotal.Summary.ColData[0].value = "Total Cost of Goods Sold";
+  report.Rows.Row.push(subtotal);
+  report.Rows.Row.push({ type: "Section", group: "NetIncome", Summary: { ColData: cells("Net Income", 1500, "50") } });
+  const saved = JSON.parse(JSON.stringify(buildQuickBooksBriefing(report, balance, "Fixture")));
+  const snapshot = resolveSnapshotEvidence(saved);
+  const trend = saved.trendSeries.find(series => series.name === "Gross Margin");
+  const walk = saved.kpiBreakdowns.margin;
+  assert.equal(snapshot.margin, expectedCurrent);
+  assert.equal(snapshot.marginChange, expectedChange);
+  assert.deepEqual(trend.values, [expectedPrior, expectedCurrent]);
+  if (expectedCurrent === null) {
+    assert.equal(walk, undefined);
+    assert.equal(saved.grossProfit, undefined);
+    assert.equal(saved.operatingIncome, undefined);
+    assert.ok(!saved.drivers.some(driver => ["account-classification-review", "pnl-reconciliation", "operating-loss"].includes(driver.id)));
+  } else {
+    assert.equal(walk.rows[1].current, Number(currentCost));
+    assert.equal(walk.rows[1].previous, priorCost === "" ? null : Number(priorCost));
+    assert.equal(walk.rows[2].previous, priorCost === "" ? null : 100 - Number(priorCost));
+    assert.equal(saved.grossProfit, 150 - Number(currentCost));
+    assert.match(walk.insight, /reported revenue/);
+    assert.equal(saved.drivers.some(driver => driver.id === "margin-baseline"), priorCost === "0" && currentCost === "60");
+  }
+}
+
+const savedOldWalk = JSON.parse(JSON.stringify(briefing));
+delete savedOldWalk.marginEvidenceVersion;
+savedOldWalk.grossMargin = 100;
+savedOldWalk.snapshotAvailability.grossMargin = true;
+savedOldWalk.kpiBreakdowns.margin = { insight: "Gross margin is 100% because no COGS was recorded." };
+savedOldWalk.drivers.push({ id: "account-classification-review", category: "Unusual Spend", observation: "There were no direct costs." });
+savedOldWalk.relationships.push("There were no direct costs.");
+const safeSaved = withVerifiedMarginEvidence(savedOldWalk);
+assert.equal(resolveSnapshotEvidence(safeSaved).margin, null);
+assert.equal(safeSaved.kpiBreakdowns.margin, undefined);
+assert.equal(safeSaved.relationships.includes("There were no direct costs."), false);
+assert.equal(safeSaved.operatingIncome, undefined);
+assert.equal(safeSaved.cashComparison.closing.value, 107.5);
+
+for (const [priorCost, currentCost, profit, delta] of [["0", "", null, null], ["", "0", 100, null], ["0", "25", 75, -25]]) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", "Jul 2026", "Aug 2026"], ["Revenue", 100, 100],
+    ["COGS", priorCost, currentCost], ["Operating Expenses", 40, 40],
+  ]), "P&L");
+  const saved = JSON.parse(JSON.stringify(analyzeWorkbook(workbook)));
+  assert.equal(resolveSnapshotEvidence(saved).margin, profit);
+  assert.equal(resolveSnapshotEvidence(saved).marginChange, delta);
+  assert.equal(saved.trendSeries.find(series => series.name === "Gross Margin").values.at(-1), profit);
+  assert.equal(saved.operatingIncome, profit == null ? undefined : profit - 40);
+}
+console.log("PASS: Gross margin snapshot, trends, walk, narratives and dependent calculations share reported evidence");
+
+const ratioBalance = structuredClone(balance);
+ratioBalance.Rows.Row[0].Summary.ColData[0].value = "Total Assets";
+ratioBalance.Rows.Row[0].Rows.Row.push(
+  { type: "Data", ColData: cells("Accounts Payable", 100, "100") },
+  { type: "Data", ColData: cells("Inventory", 200, "200") },
+);
+const daily = cogs => ({ Columns: { Column: [{ ColTitle: "Account" }, { ColTitle: "Day 1" }] }, Rows: { Row: [
+  { type: "Section", group: "Income", Summary: { ColData: [{ value: "Total Income" }, { value: "200" }] } },
+  { type: "Section", group: "COGS", Summary: { ColData: [{ value: "Total Cost of Goods Sold" }, { value: cogs }] } },
+] } });
+for (const [cost, expectedDpo, expectedMtdProfit] of [["", false, undefined], ["0", true, 200]]) {
+  const report = structuredClone(pnl);
+  const expense = section("COGS", cost, undefined, "0");
+  expense.Summary.ColData[0].value = "Total Cost of Goods Sold";
+  report.Rows.Row.push(expense);
+  const result = buildQuickBooksBriefing(report, ratioBalance, "Fixture", { mtdCurrent: daily(cost), mtdPrevious: daily("0") });
+  assert.equal(result.ratios.some(ratio => ratio.id === "dpo"), expectedDpo);
+  assert.equal(result.mtdComparison.grossProfit?.current, expectedMtdProfit);
+}
+console.log("PASS: Missing COGS suppresses dependent payables ratio and MTD gross profit");
