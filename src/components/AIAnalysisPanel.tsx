@@ -2,11 +2,12 @@
 
 import { useEffect, useState } from "react";
 import type { AIAnalysis, BriefingData } from "../lib/briefing/engine";
+import { withVerifiedMarginEvidence } from "../lib/briefing/snapshot-evidence";
 import { getActiveCompanyId, isQuickBooksCacheUsable } from "../lib/company-scoped-cache";
 
 const CACHE_KEY = "clearcfo_qb_briefing_cache";
 const AI_CACHE_KEY = "clearcfo_qb_ai_analysis_cache";
-const ANALYSIS_VERSION = 7;
+const ANALYSIS_VERSION = 8;
 
 type Props = { enabled?: boolean };
 
@@ -52,7 +53,7 @@ export default function AIAnalysisPanel({ enabled = true }: Props) {
         if (cachedBriefing) {
           const parsed = JSON.parse(cachedBriefing) as BriefingData;
           if (parsed?.companyName && Array.isArray(parsed.alerts)) {
-            setBriefing(parsed);
+            setBriefing(withVerifiedMarginEvidence(parsed));
             setBriefingCompanyId(activeCompanyId);
           }
         }
@@ -60,7 +61,7 @@ export default function AIAnalysisPanel({ enabled = true }: Props) {
         const cachedSignature = window.localStorage.getItem(`${AI_CACHE_KEY}_signature`);
         if (cachedAnalysis && cachedSignature && cachedBriefing) {
           const parsedBriefing = JSON.parse(cachedBriefing) as BriefingData;
-          if (cachedSignature === briefingSignature(parsedBriefing, activeCompanyId)) setAnalysis(normalizeAnalysis(JSON.parse(cachedAnalysis) as AIAnalysis));
+          if (cachedSignature === briefingSignature(withVerifiedMarginEvidence(parsedBriefing), activeCompanyId)) setAnalysis(normalizeAnalysis(JSON.parse(cachedAnalysis) as AIAnalysis));
         }
       } catch {
         // Ignore malformed local cache and allow a fresh analysis.
@@ -71,7 +72,7 @@ export default function AIAnalysisPanel({ enabled = true }: Props) {
       const payload = (event as CustomEvent)?.detail;
       const nextBriefing = payload?.briefing as BriefingData | undefined;
       if (nextBriefing?.companyName && typeof payload.companyId === "string") {
-        setBriefing(nextBriefing);
+        setBriefing(withVerifiedMarginEvidence(nextBriefing));
         setBriefingCompanyId(payload.companyId);
         setAnalysis(null);
         setError("");
@@ -103,7 +104,7 @@ export default function AIAnalysisPanel({ enabled = true }: Props) {
       source: briefing.source,
       dataAvailability: briefing.dataAvailability,
       companyName: briefing.companyName,
-      financialSnapshot: {
+      financialSnapshot: { reportingCurrency: briefing.reportingCurrency,
         operatingIncome: briefing.operatingIncome,
         grossProfit: briefing.grossProfit,
         revenue: briefing.revenue,

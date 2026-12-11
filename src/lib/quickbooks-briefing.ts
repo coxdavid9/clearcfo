@@ -1,11 +1,13 @@
-import { reconcileQuickBooksCashFlow, reportDateColumn, reportedAmount, type CashComparison } from "./briefing/cash-evidence";
+import { comparableFinancialPeriods, financialPeriod } from "./briefing/periods";
+import { grossResult, MARGIN_EVIDENCE_VERSION, SNAPSHOT_EVIDENCE_VERSION } from "./briefing/snapshot-evidence";
+import { formatCashEvidence, reconcileQuickBooksCashFlow, reportDateColumn, reportedAmount, type CashComparison } from "./briefing/cash-evidence";
 import type { BriefingData, FinancialDriver, FinancialRatio, DetailDriver, MtdComparison, MtdMetricComparison, KpiBreakdowns } from "./briefing/engine";
 import { operatingLossDriver } from "./briefing/evidence-policy";
-import { currency, formatPoints } from "./briefing/engine";
+import { formatPoints } from "./briefing/engine";
 import { detectCashSqueeze, detectMarginErosion, type EmergingConstraint } from "./briefing/emerging-constraints";
 
 type Series = { name: string; values: (number | null)[]; periods: string[] };
-type ReportNode = { label: string; values: number[]; group: string; type: string };
+type ReportNode = { label: string; values: number[]; cells: unknown[]; group: string; type: string };
 
 function clean(value: unknown): string {
   return String(value ?? "").trim().toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]+/g, " ").trim();
@@ -36,15 +38,15 @@ function collectRows(node: any, periodCount: number, output: ReportNode[] = []):
   const type = String(node.type || "");
   if (node.Summary?.ColData) {
     const label = labelFromCells(node.Summary.ColData);
-    if (label) output.push({ label, values: valuesFromCells(node.Summary.ColData, periodCount), group, type });
+    if (label) output.push({ label, values: valuesFromCells(node.Summary.ColData, periodCount), cells: node.Summary.ColData.slice(1).map((cell: any) => cell?.value), group, type });
   }
   if (node.ColData) {
     const label = labelFromCells(node.ColData);
-    if (label) output.push({ label, values: valuesFromCells(node.ColData, periodCount), group, type });
+    if (label) output.push({ label, values: valuesFromCells(node.ColData, periodCount), cells: node.ColData.slice(1).map((cell: any) => cell?.value), group, type });
   }
   if (node.Header?.ColData) {
     const label = labelFromCells(node.Header.ColData);
-    if (label) output.push({ label, values: valuesFromCells(node.Header.ColData, periodCount), group, type: "Header" });
+    if (label) output.push({ label, values: valuesFromCells(node.Header.ColData, periodCount), cells: node.Header.ColData.slice(1).map((cell: any) => cell?.value), group, type: "Header" });
   }
   if (node.Rows) collectRows(node.Rows, periodCount, output);
   if (Array.isArray(node.Row)) for (const row of node.Row) collectRows(row, periodCount, output);
@@ -245,9 +247,12 @@ function findAnyByLabel(rows: ReportNode[], patterns: RegExp[]): ReportNode | nu
   return rows.find((row) => patterns.some((pattern) => pattern.test(clean(row.label))) && row.values.some((value) => value !== 0)) || null;
 }
 
+function pickSeriesRow(rows: ReportNode[], groupPatterns: RegExp[], labelPatterns: RegExp[]): ReportNode | null {
+  return findSectionByGroup(rows, groupPatterns) || findSectionByLabel(rows, labelPatterns) || findAnyByLabel(rows, labelPatterns);
+}
+
 function pickSeries(rows: ReportNode[], groupPatterns: RegExp[], labelPatterns: RegExp[], length: number): number[] | null {
-  const row = findSectionByGroup(rows, groupPatterns) || findSectionByLabel(rows, labelPatterns) || findAnyByLabel(rows, labelPatterns);
-  return row ? row.values.slice(0, length) : null;
+  return pickSeriesRow(rows, groupPatterns, labelPatterns)?.values.slice(0, length) ?? null;
 }
 
 function sumDataRows(rows: ReportNode[], patterns: RegExp[], length: number): number[] {
@@ -287,16 +292,16 @@ function findOtherSeries(rows: ReportNode[], periods: number, income: boolean): 
   );
 }
 
-function findPnlReconciliationIssue(rows: ReportNode[], periods: string[], revenue: number[], cogs: number[], expenses: number[], netIncome: number[] | null): PnlReconciliationIssue | null {
-  if (!netIncome || !periods.length) return null;
+function findPnlReconciliationIssue(rows: ReportNode[], periods: string[], revenue: number[], grossProfits: (number | null)[], expenses: number[], netIncome: (number | null)[]): PnlReconciliationIssue | null {
   const otherIncome = findOtherSeries(rows, periods.length, true);
   const otherExpense = findOtherSeries(rows, periods.length, false);
   let largest: PnlReconciliationIssue | null = null;
 
   for (let index = 0; index < periods.length; index += 1) {
     const reported = netIncome[index];
-    if (!Number.isFinite(reported)) continue;
-    const expected = (revenue[index] || 0) - (cogs[index] || 0) - (expenses[index] || 0) + (otherIncome?.[index] || 0) - (otherExpense?.[index] || 0);
+    const profit = grossProfits[index];
+    if (reported == null || profit == null) continue;
+    const expected = profit - (expenses[index] || 0) + (otherIncome?.[index] || 0) - (otherExpense?.[index] || 0);
     const variance = reported - expected;
     const threshold = Math.max(1000, Math.abs(expected) * 0.01, Math.abs(revenue[index] || 0) * 0.005);
     if (Math.abs(variance) <= threshold) continue;
@@ -307,24 +312,24 @@ function findPnlReconciliationIssue(rows: ReportNode[], periods: string[], reven
   return largest;
 }
 
-function buildDrivers(revenueChange: number, marginChange: number, cashChange: number, inventoryChange: number, expenseChange: number, previousCogs: number, currentCogs: number, previousExpense: number, currentExpense: number, previousCash: number, currentCash: number, previousInventory: number, currentInventory: number, currentRevenue: number, previousRevenue: number): FinancialDriver[] {
+function buildDrivers(revenueChange: number, marginChange: number, cashChange: number, inventoryChange: number, expenseChange: number, previousCogs: number, currentCogs: number, previousExpense: number, currentExpense: number, previousCash: number, currentCash: number, previousInventory: number, currentInventory: number, currentRevenue: number, previousRevenue: number, cashPeriods: { previous: string; current: string }, reportingCurrency?: string): FinancialDriver[] {
   const drivers: FinancialDriver[] = [];
   // Dollar-materiality floors: a percentage move on a tiny base is noise, not a
   // signal. Each driver below keeps its percentage threshold AND requires the
   // underlying dollar movement to clear its floor before firing.
   const MIN_DRIVER_DELTA = 1000;
-  if (Number.isFinite(expenseChange) && expenseChange > (Number.isFinite(revenueChange) ? revenueChange : 0) + 2 && Math.abs(currentExpense - previousExpense) >= MIN_DRIVER_DELTA) {
-    drivers.push({ id: "opex-growth", category: "Operating Expense", title: "Operating expenses are rising faster than revenue", observation: `Operating expenses changed ${formatPercent(expenseChange)} while revenue changed ${formatPercent(revenueChange)}.`, evidence: [`Operating expense change: ${formatPercent(expenseChange)}`, `Operating expense dollars: ${Math.round(previousExpense).toLocaleString()} to ${Math.round(currentExpense).toLocaleString()} (${currentExpense - previousExpense >= 0 ? "+" : ""}${Math.round(currentExpense - previousExpense).toLocaleString()})`, `Revenue change: ${formatPercent(revenueChange)}`], direction: "up", severity: expenseChange > 20 ? "High" : "Medium", impact: Math.min(10, Math.max(1, Math.round(Math.abs(expenseChange - (Number.isFinite(revenueChange) ? revenueChange : 0)) / 5))), confidence: 0.9, managementQuestion: "Which expense categories are driving the increase, and which are controllable or temporary?", estimatedImpact: Math.abs(currentExpense - previousExpense) });
+  if (Number.isFinite(expenseChange) && Number.isFinite(revenueChange) && expenseChange > revenueChange + 2 && Math.abs(currentExpense - previousExpense) >= MIN_DRIVER_DELTA) {
+    drivers.push({ id: "opex-growth", category: "Operating Expense", title: "Operating expenses are rising faster than revenue", observation: `Operating expenses changed ${formatPercent(expenseChange)} while revenue changed ${formatPercent(revenueChange)}.`, evidence: [`Operating expense change: ${formatPercent(expenseChange)}`, `Operating expenses: ${formatCashEvidence(previousExpense, reportingCurrency)} to ${formatCashEvidence(currentExpense, reportingCurrency)} (${formatCashEvidence(currentExpense - previousExpense, reportingCurrency, true)})`, `Revenue change: ${formatPercent(revenueChange)}`], direction: "up", severity: expenseChange > 20 ? "High" : "Medium", impact: Math.min(10, Math.max(1, Math.round(Math.abs(expenseChange - (Number.isFinite(revenueChange) ? revenueChange : 0)) / 5))), confidence: 0.9, managementQuestion: "Which expense categories are driving the increase, and which are controllable or temporary?", estimatedImpact: Math.abs(currentExpense - previousExpense) });
   }
   if (Number.isFinite(cashChange) && cashChange < -5 && Math.abs(currentCash - previousCash) >= MIN_DRIVER_DELTA) {
-    drivers.push({ id: "cash-pressure", category: "Cash", title: "Cash is under pressure", observation: `Cash declined ${formatPercent(Math.abs(cashChange))} from the prior period.`, evidence: [`Cash change: ${formatPercent(cashChange)}`], direction: "down", severity: cashChange < -15 ? "High" : "Medium", impact: 5, confidence: 0.94, managementQuestion: "What near-term cash commitments could create additional pressure?", estimatedImpact: Math.abs(currentCash - previousCash) });
+    drivers.push({ id: "cash-pressure", category: "Cash", title: "Cash is under pressure", observation: `Cash declined ${formatPercent(Math.abs(cashChange))} from ${cashPeriods.previous} to ${cashPeriods.current}.`, evidence: [`Cash change: ${formatPercent(cashChange)}`], direction: "down", severity: cashChange < -15 ? "High" : "Medium", impact: 5, confidence: 0.94, managementQuestion: "What near-term cash commitments could create additional pressure?", estimatedImpact: Math.abs(currentCash - previousCash) });
   }
   if (Number.isFinite(inventoryChange) && Number.isFinite(revenueChange) && inventoryChange > revenueChange + 2 && Math.abs(currentInventory - previousInventory) >= MIN_DRIVER_DELTA) {
     drivers.push({ id: "inventory-growth", category: "Inventory", title: "Inventory is outpacing revenue", observation: `Inventory changed ${formatPercent(inventoryChange)}, ahead of revenue at ${formatPercent(revenueChange)}.`, evidence: [`Inventory change: ${formatPercent(inventoryChange)}`, `Revenue change: ${formatPercent(revenueChange)}`], direction: "up", severity: "Medium", impact: 3, confidence: 0.9, managementQuestion: "What is driving the inventory build, and how quickly can it be converted to sales?", estimatedImpact: Math.abs(currentInventory - previousInventory) });
   }
   if (Number.isFinite(marginChange) && marginChange < -2) {
-    if ((previousCogs || 0) === 0 && (currentCogs || 0) > 0) {
-      drivers.push({ id: "margin-baseline", category: "Margin", title: "COGS appeared this period after none in the prior period", observation: `COGS of ${Math.round(currentCogs).toLocaleString()} was recorded this period versus $0 in the prior period. That change coincides with the margin movement, but the prior-period baseline should be validated before treating it as a recurring margin driver.`, evidence: [`Current COGS: $${Math.round(currentCogs).toLocaleString()}`, `Prior COGS: $0`], direction: "down", severity: "Medium", impact: 2, confidence: 0.88, managementQuestion: "Was prior-period COGS omitted, or is this the beginning of a recurring COGS pattern?", estimatedImpact: Math.abs(currentCogs) });
+    if (previousCogs === 0 && currentCogs > 0) {
+      drivers.push({ id: "margin-baseline", category: "Margin", title: "COGS increased from a reported zero", observation: `COGS of ${formatCashEvidence(currentCogs, reportingCurrency)} was recorded this period versus ${formatCashEvidence(0, reportingCurrency)} in the prior period. That change coincides with the margin movement, but the prior-period baseline should be validated before treating it as a recurring margin driver.`, evidence: [`Current COGS: ${formatCashEvidence(currentCogs, reportingCurrency)}`, `Prior COGS: ${formatCashEvidence(0, reportingCurrency)}`], direction: "down", severity: "Medium", impact: 2, confidence: 0.88, managementQuestion: "Was prior-period COGS omitted, or is this the beginning of a recurring COGS pattern?", estimatedImpact: Math.abs(currentCogs) });
     } else {
       drivers.push({ id: "margin-pressure", category: "Margin", title: "Gross margin has weakened", observation: `Gross margin changed ${formatPoints(marginChange)} from the prior period.`, evidence: [`Margin change: ${formatPoints(marginChange)}`], direction: "down", severity: marginChange < -5 ? "High" : "Medium", impact: 4, confidence: 0.88, managementQuestion: "Is the margin change coming from pricing, product mix, or direct costs?", estimatedImpact: currentRevenue > 0 ? Math.abs(marginChange / 100) * currentRevenue : undefined });
     }
@@ -332,11 +337,11 @@ function buildDrivers(revenueChange: number, marginChange: number, cashChange: n
   return drivers;
 }
 
-function buildClassificationReview(profitAndLossRows: ReportNode[], revenue: number, cogs: number, operatingExpense: number): { driver: FinancialDriver | null; unknown: string | null } {
+function buildClassificationReview(profitAndLossRows: ReportNode[], revenue: number, cogs: number, operatingExpense: number, money: (value: number) => string): { driver: FinancialDriver | null; unknown: string | null } {
   // QuickBooks can legally contain direct-cost accounts under ordinary Expense
   // categories. Do not silently reclassify them: surface the accounting
   // classification as a review item so the customer can confirm the mapping.
-  if (revenue <= 0 || operatingExpense <= 0 || cogs > 0 || (cogs / revenue) > 0.001) {
+  if (revenue <= 0 || operatingExpense <= 0 || cogs !== 0) {
     return { driver: null, unknown: null };
   }
 
@@ -353,8 +358,8 @@ function buildClassificationReview(profitAndLossRows: ReportNode[], revenue: num
 
   const margin = (revenue - cogs) / revenue * 100;
   const evidence = [
-    "QuickBooks-reported COGS: $" + Math.round(cogs).toLocaleString(),
-    "QuickBooks-reported operating expenses: $" + Math.round(operatingExpense).toLocaleString(),
+    "QuickBooks-reported COGS: " + money(cogs),
+    "QuickBooks-reported operating expenses: " + money(operatingExpense),
     "Reported gross margin: " + margin.toFixed(1) + "%",
     ...(candidates.length ? ["Expense accounts worth reviewing for direct-cost treatment: " + candidates.join(", ")] : []),
   ];
@@ -365,12 +370,12 @@ function buildClassificationReview(profitAndLossRows: ReportNode[], revenue: num
       category: "Unusual Spend",
       title: "Gross margin may be affected by account classification",
       observation: candidates.length
-        ? "QuickBooks reports no COGS while " + candidates.join(", ") + " appear as expense accounts. If any are direct costs of delivering revenue, confirm their classification before relying on gross margin."
-        : "QuickBooks reports no COGS while operating expenses are present. Confirm that direct costs of delivering revenue are classified consistently before relying on gross margin.",
+        ? "QuickBooks reports " + money(0) + " in COGS while " + candidates.join(", ") + " appear as expense accounts. If any are direct costs of delivering revenue, confirm their classification before relying on gross margin."
+        : "QuickBooks reports " + money(0) + " in COGS while operating expenses are present. Confirm that direct costs of delivering revenue are classified consistently before relying on gross margin.",
       evidence, direction: "watch", severity: "Watch", impact: 4, confidence: 0.96,
       managementQuestion: "Which expense accounts are direct costs of delivering revenue, and should any be mapped to Cost of Revenue?",
     },
-    unknown: "Gross margin is based on QuickBooks account classifications. ClearCFO detected operating expenses but no COGS, so direct-cost classification should be reviewed before treating the reported gross margin as economically representative.",
+    unknown: "Gross margin is based on QuickBooks account classifications. ClearCFO detected operating expenses and reported COGS of " + money(0) + ", so direct-cost classification should be reviewed before treating the reported gross margin as economically representative.",
   };
 }
 function buildAlerts(revenueChange: number, cashChange: number, inventoryChange: number, expenseChange: number): string[] {
@@ -379,7 +384,7 @@ function buildAlerts(revenueChange: number, cashChange: number, inventoryChange:
   // executive summary then reports "no major exceptions" instead of
   // restating every metric.
   const alerts: string[] = [];
-  if (Number.isFinite(expenseChange) && expenseChange > (Number.isFinite(revenueChange) ? revenueChange : 0) + 2) alerts.push(`Operating expenses increased ${formatPercent(expenseChange)} while revenue changed ${formatPercent(revenueChange)}.`);
+  if (Number.isFinite(expenseChange) && Number.isFinite(revenueChange) && expenseChange > revenueChange + 2) alerts.push(`Operating expenses increased ${formatPercent(expenseChange)} while revenue changed ${formatPercent(revenueChange)}.`);
   if (Number.isFinite(cashChange) && cashChange < -5) alerts.push(`Cash declined ${formatPercent(Math.abs(cashChange))} from the prior period.`);
   if (Number.isFinite(inventoryChange) && Number.isFinite(revenueChange) && inventoryChange > revenueChange + 2) alerts.push(`Inventory increased ${formatPercent(inventoryChange)}, outpacing revenue change of ${formatPercent(revenueChange)}.`);
   return alerts;
@@ -388,6 +393,24 @@ function buildAlerts(revenueChange: number, cashChange: number, inventoryChange:
 type ManagementQuestion = { category: string; question: string };
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+const cogsGroups = [/^cogs$/, /^costofgoodssold$/, /^costofsales$/, /^costofrevenue$/];
+const cogsLabels = [/^(?:total )?cogs$/, /^total cost of goods sold$/, /^cost of goods sold$/, /^total cost of sales$/, /^cost of sales$/, /^total cost of revenue$/, /^cost of revenue$/];
+
+function reportedCogsRow(rows: ReportNode[]) {
+  const totals = rows.filter(row => row.type === "Section" &&
+    (cogsGroups.some(pattern => pattern.test(clean(row.group))) ||
+      cogsLabels.some(pattern => pattern.test(clean(row.label)))));
+  const candidates = totals.length ? totals : rows.filter(row =>
+    row.type === "Data" && cogsLabels.some(pattern => pattern.test(clean(row.label))));
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+function reportedSum(row: ReportNode | null | undefined, count: number): number | null {
+  const amounts = Array.from({ length: count }, (_, index) => reportedAmount(row?.cells[index]));
+  return amounts.every((amount): amount is number => amount !== null)
+    ? amounts.reduce((sum, amount) => sum + amount, 0) : null;
+}
 
 function sumDailyMetric(rows: ReportNode[], groupPatterns: RegExp[], labelPatterns: RegExp[], dayCount: number, fallbackPatterns?: RegExp[]): number {
   const series = pickSeries(rows, groupPatterns, labelPatterns, dayCount)
@@ -414,8 +437,6 @@ function buildDayMatchedComparison(mtdCurrent: any, mtdPrevious: any): MtdCompar
   const metric = (rows: ReportNode[], dayCount: number, groups: RegExp[], labels: RegExp[], fallback?: RegExp[]) => sumDailyMetric(rows, groups, labels, dayCount, fallback);
   const revenueGroups = [/^income$/, /^revenue$/, /^sales$/];
   const revenueLabels = [/^total income$/, /^total revenue$/, /^net revenue$/, /^total sales$/, /^net sales$/];
-  const cogsGroups = [/^cogs$/, /^costofgoodssold$/, /^costofsales$/, /^costofrevenue$/];
-  const cogsLabels = [/^total cost of goods sold$/, /^cost of goods sold$/, /^cost of sales$/, /^cost of revenue$/];
   const expenseGroups = [/^expenses$/, /^operatingexpenses$/];
   const expenseLabels = [/^total operating expenses$/, /^operating expenses$/, /^total expenses$/, /^expenses$/];
   const netGroups = [/^netincome$/, /^netoperatingincome$/];
@@ -438,8 +459,13 @@ function buildDayMatchedComparison(mtdCurrent: any, mtdPrevious: any): MtdCompar
   const previousRevenue = metric(previousRows, previousPeriods.length, revenueGroups, revenueLabels, [/revenue/, /^sales$/]);
   if (currentRevenue === 0 && previousRevenue === 0) return null;
 
-  const currentCogs = metric(currentRows, currentPeriods.length, cogsGroups, cogsLabels);
-  const previousCogs = metric(previousRows, previousPeriods.length, cogsGroups, cogsLabels);
+  const reportedRevenueRow = (rows: ReportNode[]) =>
+    rows.find(row => row.type === "Section" && revenueGroups.some(pattern => pattern.test(clean(row.group)))) ??
+    rows.find(row => revenueLabels.some(pattern => pattern.test(clean(row.label))));
+  const currentProfit = grossResult(reportedSum(reportedRevenueRow(currentRows), currentPeriods.length),
+    reportedSum(reportedCogsRow(currentRows), currentPeriods.length)).profit;
+  const priorProfit = grossResult(reportedSum(reportedRevenueRow(previousRows), previousPeriods.length),
+    reportedSum(reportedCogsRow(previousRows), previousPeriods.length)).profit;
   const currentExpense = metric(currentRows, currentPeriods.length, expenseGroups, expenseLabels, [/expense/]);
   const previousExpense = metric(previousRows, previousPeriods.length, expenseGroups, expenseLabels, [/expense/]);
   const currentNet = netMetric(currentRows, currentPeriods.length);
@@ -452,7 +478,7 @@ function buildDayMatchedComparison(mtdCurrent: any, mtdPrevious: any): MtdCompar
     currentLabel: monthLabel(now, currentPeriods.length),
     previousLabel: monthLabel(prevMonth, previousPeriods.length),
     revenue: compare(currentRevenue, previousRevenue),
-    grossProfit: compare(currentRevenue - currentCogs, previousRevenue - previousCogs),
+    ...(currentProfit !== null && priorProfit !== null ? { grossProfit: compare(currentProfit, priorProfit) } : {}),
     operatingExpense: compare(currentExpense, previousExpense),
     netIncome: compare(currentNet, previousNet),
   };
@@ -512,7 +538,7 @@ function detailDriverFromRow(row: { label: string; current: number; previous: nu
   };
 }
 
-function buildDetailedDrivers(detailReports: Record<string, any>): { drivers: FinancialDriver[]; details: DetailDriver[]; relationships: string[]; unknowns: string[] } {
+function buildDetailedDrivers(detailReports: Record<string, any>, money: (value: number) => string): { drivers: FinancialDriver[]; details: DetailDriver[]; relationships: string[]; unknowns: string[] } {
   const drivers: FinancialDriver[] = [];
   const details: DetailDriver[] = [];
   const relationships: string[] = [];
@@ -527,8 +553,8 @@ function buildDetailedDrivers(detailReports: Record<string, any>): { drivers: Fi
   customerDowns.forEach((row) => details.push(detailDriverFromRow(row, "down", "Revenue")));
   if (customerUps.length || customerDowns.length) {
     const evidence = [
-      ...customerUps.slice(0, 2).map((row) => `${row.label}: +${currency.format(row.change)}`),
-      ...customerDowns.slice(0, 2).map((row) => `${row.label}: ${currency.format(row.change)}`),
+      ...customerUps.slice(0, 2).map((row) => `${row.label}: +${money(row.change)}`),
+      ...customerDowns.slice(0, 2).map((row) => `${row.label}: ${money(row.change)}`),
     ];
     drivers.push({
       id: "revenue-customer-mix",
@@ -541,11 +567,11 @@ function buildDetailedDrivers(detailReports: Record<string, any>): { drivers: Fi
       impact: Math.min(10, Math.max(1, Math.round(Math.max(...customers.map((row) => Math.abs(row.change)), 0) / 10000))),
       confidence: 0.95,
       managementQuestion: customerDowns.length
-        ? `What changed with ${customerDowns[0].label}, which moved ${currency.format(customerDowns[0].change)} versus the prior period?`
+        ? `What changed with ${customerDowns[0].label}, which moved ${money(customerDowns[0].change)} versus the prior period?`
         : `Is the growth from ${customerUps[0]?.label || "the largest customer"} recurring, or was it driven by a one-time order?`,
     });
     relationships.push(customerUps.length
-      ? `Customer growth is concentrated in ${customerUps[0].label}, which increased ${currency.format(customerUps[0].change)} versus the prior period.`
+      ? `Customer growth is concentrated in ${customerUps[0].label}, which increased ${money(customerUps[0].change)} versus the prior period.`
       : "Customer-level revenue data shows the largest reported revenue movements.");
   } else {
     unknowns.push("Customer-level revenue detail was not available, so ClearCFO cannot attribute revenue movement to specific customers.");
@@ -563,14 +589,14 @@ function buildDetailedDrivers(detailReports: Record<string, any>): { drivers: Fi
       category: "Operating Expense",
       title: "Specific expense lines are driving the change",
       observation: "The detailed P&L identifies the largest expense movements instead of treating operating expenses as one combined number.",
-      evidence: expenseUps.slice(0, 3).map((row) => `${row.label}: +${currency.format(row.change)}`),
+      evidence: expenseUps.slice(0, 3).map((row) => `${row.label}: +${money(row.change)}`),
       direction: "up",
       severity: "Medium",
       impact: Math.min(10, Math.max(1, Math.round(expenseUps[0].change / 10000))),
       confidence: 0.95,
-      managementQuestion: `Operating expenses changed versus the prior period, driven primarily by ${expenseUps[0].label} increasing ${currency.format(expenseUps[0].change)}. Is this a recurring cost, a one-time expense, or something that needs to be reviewed?`,
+      managementQuestion: `Operating expenses changed versus the prior period, driven primarily by ${expenseUps[0].label} increasing ${money(expenseUps[0].change)}. Is this a recurring cost, a one-time expense, or something that needs to be reviewed?`,
     });
-    relationships.push(`${expenseUps[0].label} is the largest reported expense increase at ${currency.format(expenseUps[0].change)}.`);
+    relationships.push(`${expenseUps[0].label} is the largest reported expense increase at ${money(expenseUps[0].change)}.`);
   } else if (detailReports.profitAndLossDetail) {
     unknowns.push("The detailed P&L did not provide a meaningful period-over-period expense movement.");
   } else {
@@ -588,12 +614,12 @@ function buildDetailedDrivers(detailReports: Record<string, any>): { drivers: Fi
       category: "Operating Expense",
       title: "Vendor spending is concentrated",
       observation: "Vendor-level detail shows where reported spending is concentrated and which relationships changed most.",
-      evidence: vendorUps.map((row) => `${row.label}: +${currency.format(row.change)}`),
+      evidence: vendorUps.map((row) => `${row.label}: +${money(row.change)}`),
       direction: "up",
       severity: "Watch",
       impact: Math.min(10, Math.max(1, Math.round(vendorUps[0].change / 10000))),
       confidence: 0.93,
-      managementQuestion: `Was the ${currency.format(vendorUps[0].change)} increase with ${vendorUps[0].label} planned, recurring, or unusual?`,
+      managementQuestion: `Was the ${money(vendorUps[0].change)} increase with ${vendorUps[0].label} planned, recurring, or unusual?`,
     });
   }
 
@@ -612,11 +638,11 @@ function buildDetailedDrivers(detailReports: Record<string, any>): { drivers: Fi
       category: "Cash",
       title: "Receivables include aged balances",
       observation: overdue > 0
-        ? `QuickBooks reports ${currency.format(overdue)} of gross overdue receivables, concentrated in ${top?.customer || "specific customers"}.`
+        ? `QuickBooks reports ${money(overdue)} of gross overdue receivables, concentrated in ${top?.customer || "specific customers"}.`
         : "QuickBooks reports no positive overdue receivable exposure.",
       evidence: [
-        `Net receivables: ${currency.format(arAging.totalReceivables)}`,
-        `Gross overdue: ${currency.format(overdue)}`,
+        `Net receivables: ${money(arAging.totalReceivables)}`,
+        `Gross overdue: ${money(overdue)}`,
         oldestBucket ? `Oldest populated bucket: ${oldestBucket}` : "No overdue aging bucket populated",
       ],
       direction: "watch",
@@ -627,7 +653,7 @@ function buildDetailedDrivers(detailReports: Record<string, any>): { drivers: Fi
         ? `Which overdue receivables are collectible on schedule, and what follow-up is needed for the oldest balances?`
         : "Are current receivables expected to convert to cash on their normal payment terms?",
     });
-    relationships.push(`A/R aging shows ${currency.format(overdue)} of gross overdue exposure; the net receivables balance is ${currency.format(arAging.totalReceivables)}.`);
+    relationships.push(`A/R aging shows ${money(overdue)} of gross overdue exposure; the net receivables balance is ${money(arAging.totalReceivables)}.`);
   } else {
     unknowns.push("Accounts-receivable aging detail was not available, so ClearCFO cannot reliably attribute receivable exposure by customer or aging bucket.");
   }
@@ -639,15 +665,15 @@ function buildDetailedDrivers(detailReports: Record<string, any>): { drivers: Fi
       id: "inventory-detail",
       category: "Inventory",
       title: "Inventory is concentrated in specific items",
-      observation: `${top.label} has the largest reported inventory value at ${currency.format(Math.abs(top.current))}.`,
-      evidence: inventory.slice(0, 3).map((row) => `${row.label}: ${currency.format(Math.abs(row.current))}`),
+      observation: `${top.label} has the largest reported inventory value at ${money(Math.abs(top.current))}.`,
+      evidence: inventory.slice(0, 3).map((row) => `${row.label}: ${money(Math.abs(row.current))}`),
       direction: "watch",
       severity: "Medium",
       impact: Math.min(10, Math.max(1, Math.round(Math.abs(top.current) / 10000))),
       confidence: 0.9,
-      managementQuestion: `Is ${top.label}'s ${currency.format(Math.abs(top.current))} inventory balance turning at an acceptable rate?`,
+      managementQuestion: `Is ${top.label}'s ${money(Math.abs(top.current))} inventory balance turning at an acceptable rate?`,
     });
-    relationships.push(`The largest reported inventory balance is ${top.label} at ${currency.format(Math.abs(top.current))}.`);
+    relationships.push(`The largest reported inventory balance is ${top.label} at ${money(Math.abs(top.current))}.`);
   } else {
     unknowns.push("Inventory detail was not available, so ClearCFO cannot identify which items are tying up the most cash.");
   }
@@ -671,7 +697,7 @@ function balancePoint(balanceRows: ReportNode[], balancePeriods: string[], group
 // Deterministic balance-sheet health ratios for the latest synced period.
 // Day-count ratios assume monthly reporting periods. Ratios whose inputs
 // are unavailable are skipped, never fabricated.
-function buildRatios(args: {
+function buildRatios(money: (value: number) => string, args: {
   balanceRows: ReportNode[];
   balancePeriods: string[];
   currentLabel: string;
@@ -725,7 +751,7 @@ function buildRatios(args: {
   }
   if (currentAssets.hasCurrent && currentLiabilities.hasCurrent) {
     const value = currentAssets.current - currentLiabilities.current;
-    push("working-capital", "Working capital", currency.format(Math.round(value)), value >= 0 ? "Short-term resources exceed short-term obligations." : "Short-term obligations exceed short-term resources.", value >= 0 ? "strong" : "attention");
+    push("working-capital", "Working capital", money(Math.round(value)), value >= 0 ? "Short-term resources exceed short-term obligations." : "Short-term obligations exceed short-term resources.", value >= 0 ? "strong" : "attention");
   }
   return { ratios, unknowns };
 }
@@ -762,15 +788,17 @@ function buildKpiBreakdowns(args: {
   pnlRows: ReportNode[];
   activePeriods: string[];
   activeRevenue: number[];
-  activeCogs: number[];
-  activeGrossProfit: number[];
+  grossResults: ReturnType<typeof grossResult>[];
+  reportingCurrency?: string;
+  comparable: boolean;
   balanceRows: ReportNode[];
   balancePeriods: string[];
   cashByPeriod: Map<string, number>;
   inventoryByPeriod: Map<string, number>;
   netIncome: number[] | null;
 }): KpiBreakdowns {
-  const { pnlRows, activePeriods, activeRevenue, activeCogs, activeGrossProfit, balanceRows, balancePeriods, cashByPeriod, netIncome } = args;
+  const { pnlRows, activePeriods, activeRevenue, grossResults, reportingCurrency, comparable, balanceRows, balancePeriods, cashByPeriod, netIncome } = args;
+  const money = (value: number) => formatCashEvidence(value, reportingCurrency);
   const currentIndex = activePeriods.length - 1;
   const previousIndex = currentIndex - 1;
   if (currentIndex < 0) return {};
@@ -793,19 +821,25 @@ function buildKpiBreakdowns(args: {
     .sort((a, b) => b.current - a.current);
 
   const revenueInsight = revenueRows.length === 1
-    ? "Revenue " + (currentRevenue >= previousRevenue ? "grew " : "slipped ") + currency.format(Math.abs(currentRevenue - previousRevenue)) + " from " + (previousPeriodLabel || "the prior period") + " on " + revenueRows[0].label + " — with a single revenue stream, every dollar of the change is explained here."
+    ? "Revenue " + (currentRevenue >= previousRevenue ? "grew " : "slipped ") + money(Math.abs(currentRevenue - previousRevenue)) + " from " + (previousPeriodLabel || "the prior period") + " on " + revenueRows[0].label + " — with a single revenue stream, the full change is explained here."
     : revenueRows.length
-      ? revenueRows[0].label + " is the largest reported revenue stream at " + currency.format(revenueRows[0].current) + "; the breakdown shows the complete-month mix."
+      ? revenueRows[0].label + " is the largest reported revenue stream at " + money(revenueRows[0].current) + "; the breakdown shows the complete-month mix."
       : "No revenue streams were reported for the latest complete month.";
 
-  const currentCogs = activeCogs[currentIndex] || 0;
-  const previousCogs = previousIndex >= 0 ? activeCogs[previousIndex] || 0 : 0;
-  const currentGrossProfit = activeGrossProfit[currentIndex] || 0;
-  const previousGrossProfit = previousIndex >= 0 ? activeGrossProfit[previousIndex] || 0 : 0;
-  const currentMargin = currentRevenue ? (currentGrossProfit / currentRevenue) * 100 : 0;
-  const marginInsight = currentCogs === 0
-    ? "Gross margin is " + formatPercent(currentMargin) + " because no COGS is recorded in " + periodLabel + "."
-    : "Gross margin is " + formatPercent(currentMargin) + " based on reported revenue of " + currency.format(currentRevenue) + " and COGS of " + currency.format(currentCogs) + ".";
+  const gross = grossResults[currentIndex];
+  const priorGross = comparable ? grossResults[previousIndex] : undefined;
+  const margin = gross.margin !== null && gross.revenue !== null && gross.cogs !== null && gross.profit !== null ? {
+    title: "Margin walk",
+    periodLabel,
+    previousPeriodLabel: comparable ? previousPeriodLabel ?? undefined : undefined,
+    variant: "walk" as const,
+    rows: [
+      { label: "Revenue", current: gross.revenue, previous: priorGross?.revenue ?? null },
+      { label: "Less: COGS", current: gross.cogs, previous: priorGross?.cogs ?? null },
+      { label: "= Gross profit", current: gross.profit, previous: priorGross?.profit ?? null },
+    ],
+    insight: `Gross margin is ${formatPercent(gross.margin)} based on reported revenue of ${formatCashEvidence(gross.revenue, reportingCurrency)} and COGS of ${formatCashEvidence(gross.cogs, reportingCurrency)}.`,
+  } : undefined;
 
   const liquidCashPattern = [/^checking$/, /^savings$/, /^cash$/, /^cash on hand$/, /^undeposited funds$/];
   const currentBalanceIndex = balancePeriods.indexOf(periodLabel);
@@ -845,25 +879,17 @@ function buildKpiBreakdowns(args: {
   const liveCashChangePct = currentCash === 0 ? Number.NaN : (liveCashChange / Math.abs(currentCash)) * 100;
   const currentNetIncome = netIncome?.[currentIndex];
   const cashMatchesNetIncome = Number.isFinite(currentNetIncome) && Math.abs(cashDelta - (currentNetIncome as number)) < 1;
-  const cashInsight = cashMatchesNetIncome
+  const cashInsight = !comparable || !cashByPeriod.has(periodLabel) || !previousPeriodLabel || !cashByPeriod.has(previousPeriodLabel)
+    ? "The account breakdown shows the reported cash position."
+    : cashMatchesNetIncome
     ? cashDelta >= 0
-      ? "Cash grew " + currency.format(Math.abs(cashDelta)) + " in " + periodLabel + " — matching reported net income."
-      : "Cash declined " + currency.format(Math.abs(cashDelta)) + " in " + periodLabel + " — matching the reported net loss."
-    : "Cash " + (cashDelta >= 0 ? "grew " : "declined ") + currency.format(Math.abs(cashDelta)) + " in " + periodLabel + ". The account breakdown shows where the reported cash position sits.";
+      ? "Cash grew " + money(Math.abs(cashDelta)) + " in " + periodLabel + " — matching reported net income."
+      : "Cash declined " + money(Math.abs(cashDelta)) + " in " + periodLabel + " — matching the reported net loss."
+    : "Cash " + (cashDelta >= 0 ? "grew " : "declined ") + money(Math.abs(cashDelta)) + " in " + periodLabel + ". The account breakdown shows where the reported cash position sits.";
 
   return {
     revenue: { title: "By revenue stream", periodLabel, variant: "bars", rows: revenueRows, insight: revenueInsight },
-    margin: {
-      title: "Margin walk",
-      periodLabel,
-      variant: "walk",
-      rows: [
-        { label: "Revenue", current: currentRevenue, previous: previousRevenue },
-        { label: "Less: COGS", current: currentCogs, previous: previousCogs },
-        { label: "= Gross profit", current: currentGrossProfit, previous: previousGrossProfit },
-      ],
-      insight: marginInsight,
-    },
+    margin,
     cash: {
       title: "By account",
       periodLabel,
@@ -887,6 +913,7 @@ function buildManagementQuestions(
   detailReports: Record<string, any>,
   pnlRows: ReportNode[],
   pnlPeriods: string[],
+  money: (value: number) => string,
   context: {
     revenue: number;
     previousRevenue: number;
@@ -912,7 +939,7 @@ function buildManagementQuestions(
     const share = (Math.abs(top.value) / customerTotal) * 100;
     questions.push({
       category: "Revenue",
-      question: `Which customers are driving the current revenue mix? ${top.label} is the largest reported customer at ${currency.format(top.value)}, representing about ${share.toFixed(0)}% of the top customers returned by QuickBooks.`,
+      question: `Which customers are driving the current revenue mix? ${top.label} is the largest reported customer at ${money(top.value)}, representing about ${share.toFixed(0)}% of the top customers returned by QuickBooks.`,
     });
   } else if (Number.isFinite(context.revenueChange)) {
     const incomeSectionIndex = pnlRows.findIndex((row) =>
@@ -935,12 +962,12 @@ function buildManagementQuestions(
       const accountValue = top.current;
       questions.push({
         category: "Revenue",
-        question: `Revenue moved from ${currency.format(context.previousRevenue)} to ${currency.format(context.revenue)} (${formatPercent(context.revenueChange)}). ${top.label} is the largest current-period revenue stream at ${currency.format(accountValue)}. What changed in this revenue stream, and is the movement expected to continue?`,
+        question: `Revenue moved from ${money(context.previousRevenue)} to ${money(context.revenue)} (${formatPercent(context.revenueChange)}). ${top.label} is the largest current-period revenue stream at ${money(accountValue)}. What changed in this revenue stream, and is the movement expected to continue?`,
       });
     } else {
       questions.push({
         category: "Revenue",
-        question: `Revenue moved from ${currency.format(context.previousRevenue)} to ${currency.format(context.revenue)} (${formatPercent(context.revenueChange)}). What changed in customer volume, pricing, or mix to produce that movement?${!detailReports.incomeByCustomer ? " ClearCFO could not access customer-level QuickBooks detail, so we cannot identify which customers drove the change." : ""}`,
+        question: `Revenue moved from ${money(context.previousRevenue)} to ${money(context.revenue)} (${formatPercent(context.revenueChange)}). What changed in customer volume, pricing, or mix to produce that movement?${!detailReports.incomeByCustomer ? " ClearCFO could not access customer-level QuickBooks detail, so we cannot identify which customers drove the change." : ""}`,
       });
     }
   }
@@ -950,7 +977,7 @@ function buildManagementQuestions(
     const top = vendors[0];
     questions.push({
       category: "Expenses",
-      question: `Which vendor relationships are driving spending? ${top.label} is the largest reported vendor at ${currency.format(Math.abs(top.value))}; review whether the spend is recurring, necessary, or unusual versus prior periods.`,
+      question: `Which vendor relationships are driving spending? ${top.label} is the largest reported vendor at ${money(Math.abs(top.value))}; review whether the spend is recurring, necessary, or unusual versus prior periods.`,
     });
   }
 
@@ -982,12 +1009,12 @@ function buildManagementQuestions(
     const top = expenseChanges[0];
     questions.push({
       category: "Profitability",
-      question: `Operating expenses moved from ${currency.format(context.previousExpense)} to ${currency.format(context.currentExpense)} (${formatPercent(context.expenseChange)}). The largest period-over-period expense movement was ${top.label}, ${top.change > 0 ? "increasing" : "decreasing"} ${currency.format(Math.abs(top.change))} versus the prior period. Is this a recurring cost, a one-time expense, or something that needs to be reviewed?`,
+      question: `Operating expenses moved from ${money(context.previousExpense)} to ${money(context.currentExpense)} (${formatPercent(context.expenseChange)}). The largest period-over-period expense movement was ${top.label}, ${top.change > 0 ? "increasing" : "decreasing"} ${money(Math.abs(top.change))} versus the prior period. Is this a recurring cost, a one-time expense, or something that needs to be reviewed?`,
     });
   } else if (Number.isFinite(context.expenseChange)) {
     questions.push({
       category: "Expenses",
-      question: `Operating expenses moved from ${currency.format(context.previousExpense)} to ${currency.format(context.currentExpense)} (${formatPercent(context.expenseChange)}). What accounts or costs should management review to understand the change?`,
+      question: `Operating expenses moved from ${money(context.previousExpense)} to ${money(context.currentExpense)} (${formatPercent(context.expenseChange)}). What accounts or costs should management review to understand the change?`,
     });
   }
 
@@ -996,12 +1023,12 @@ function buildManagementQuestions(
     const top = receivables[0];
     questions.push({
       category: "Cash",
-      question: `Which receivables need attention? ${top.label} is the largest customer balance returned in the aged-receivables detail at ${currency.format(Math.abs(top.value))}; review age and collection timing before relying on the balance as available cash.`,
+      question: `Which receivables need attention? ${top.label} is the largest customer balance returned in the aged-receivables detail at ${money(Math.abs(top.value))}; review age and collection timing before relying on the balance as available cash.`,
     });
   } else if (context.cashChange < 0) {
     questions.push({
       category: "Cash",
-      question: `Cash declined from ${currency.format(context.previousCash)} to ${currency.format(context.currentCash)} (${formatPercent(context.cashChange)}). How much of the decline came from receivables, inventory, payables, debt, capital spending, or owner distributions?`,
+      question: `Cash declined from ${money(context.previousCash)} in ${pnlPeriods.at(-2) ?? "the comparison period"} to ${money(context.currentCash)} in ${pnlPeriods.at(-1) ?? "the reporting period"} (${formatPercent(context.cashChange)}). How much of the decline came from receivables, inventory, payables, debt, capital spending, or owner distributions?`,
     });
   }
 
@@ -1010,12 +1037,12 @@ function buildManagementQuestions(
     const top = inventory[0];
     questions.push({
       category: "Inventory",
-      question: `What is tying up the most inventory cash? ${top.label} has the largest reported inventory value at ${currency.format(Math.abs(top.value))}; compare its value with recent sales velocity and aging.`,
+      question: `What is tying up the most inventory cash? ${top.label} has the largest reported inventory value at ${money(Math.abs(top.value))}; compare its value with recent sales velocity and aging.`,
     });
   } else if (context.inventoryChange > 0 || context.marginChange < -2) {
     questions.push({
       category: "Inventory",
-      question: `Inventory is ${currency.format(context.currentInventory)} and its period-over-period change is ${Number.isFinite(context.inventoryChange) ? formatPercent(context.inventoryChange) : "unavailable"}. How does inventory movement relate to the ${Number.isFinite(context.marginChange) ? Math.abs(context.marginChange).toFixed(1) : "current"}-point gross-margin change and recent sales?`,
+      question: `Inventory is ${money(context.currentInventory)} and its period-over-period change is ${Number.isFinite(context.inventoryChange) ? formatPercent(context.inventoryChange) : "unavailable"}. How does inventory movement relate to the ${Number.isFinite(context.marginChange) ? Math.abs(context.marginChange).toFixed(1) : "current"}-point gross-margin change and recent sales?`,
     });
   }
 
@@ -1075,11 +1102,53 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const pnlRows = collectRows(profitAndLoss?.Rows, pnlPeriods.length);
   if (!pnlPeriods.length) throw new Error("ClearCFO received a QuickBooks P&L report, but no reporting periods were returned.");
 
-  const revenue = pickSeries(pnlRows, [/^income$/, /^revenue$/, /^sales$/], [/^total income$/, /^total revenue$/, /^net revenue$/, /^total sales$/, /^net sales$/], pnlPeriods.length) || sumDataRows(pnlRows, [/revenue/, /^sales$/], pnlPeriods.length);
-  const cogs = pickSeries(pnlRows, [/^cogs$/, /^costofgoodssold$/, /^costofsales$/, /^costofrevenue$/], [/^total cost of goods sold$/, /^cost of goods sold$/, /^cost of sales$/, /^cost of revenue$/], pnlPeriods.length) || Array.from({ length: pnlPeriods.length }, () => 0);
-  const expenses = pickSeries(pnlRows, [/^expenses$/, /^operatingexpenses$/], [/^total operating expenses$/, /^operating expenses$/, /^total expenses$/, /^expenses$/], pnlPeriods.length) || sumDataRows(pnlRows, [/expense/], pnlPeriods.length);
+  const currencyCode = profitAndLoss?.Header?.Currency;
+  const reportingCurrency = typeof currencyCode === "string" ? currencyCode : undefined;
+  const money = (value: number) => formatCashEvidence(value, reportingCurrency);
+  const revenueGroups = [/^income$/, /^revenue$/, /^sales$/];
+  const revenueLabels = [/^total income$/, /^total revenue$/, /^net revenue$/, /^total sales$/, /^net sales$/];
+  const revenueRow = pickSeriesRow(pnlRows, revenueGroups, revenueLabels);
+  const revenueFallback = [/revenue/, /^sales$/];
+  const revenue = revenueRow?.values ?? sumDataRows(pnlRows, revenueFallback, pnlPeriods.length);
+  const cogsSource = reportedCogsRow(pnlRows);
+  const cogs = cogsSource?.values ?? Array.from({ length: pnlPeriods.length }, () => 0);
+  const hasReportedRevenue = (index: number) => {
+    if (index < 0) return false;
+    if (revenueRow) return reportedAmount(revenueRow.cells[index]) !== null;
+    const detailRows = pnlRows.filter(row => row.type === "Data" && revenueFallback.some(pattern => pattern.test(clean(row.label))));
+    const total = pnlRows.find(row => row.type === "Section" && revenueLabels.some(pattern => pattern.test(clean(row.label))));
+    const amounts = (total ? [total] : detailRows).map(row => reportedAmount(row.cells[index]));
+    return amounts.length > 0 && amounts.every(amount => amount !== null) &&
+      amounts.reduce<number>((sum, amount) => sum + (amount ?? 0), 0) === revenue[index];
+  };
+  const expenseGroups = [/^expenses$/, /^operatingexpenses$/];
+  const expenseLabels = [/^total operating expenses$/, /^operating expenses$/, /^total expenses$/, /^expenses$/];
+  const expenseRow = pnlRows.find(row => row.type === "Section" && expenseGroups.some(pattern => pattern.test(clean(row.group))))
+    ?? pnlRows.find(row => expenseLabels.some(pattern => pattern.test(clean(row.label))));
+  const expenses = expenseRow?.values ?? sumDataRows(pnlRows, [/expense/], pnlPeriods.length);
+  const expenseSources = expenseRow ? [expenseRow] : pnlRows.filter(row => row.type === "Data" && /expense/.test(clean(row.label)));
+  const hasReportedExpense = (index: number) =>
+    expenseSources.length > 0 && expenseSources.every(row => reportedAmount(row.cells[index]) !== null);
+  const topLevelRows = Array.isArray(profitAndLoss?.Rows?.Row) ? profitAndLoss.Rows.Row : [];
+  const reportedNetRows = topLevelRows.filter((row: any) =>
+    clean((row?.Summary?.ColData ?? row?.ColData)?.[0]?.value) === "net income");
+  const reportedNetCells = reportedNetRows.length === 1
+    ? reportedNetRows[0].Summary?.ColData ?? reportedNetRows[0].ColData
+    : null;
+  const alignedPnlPeriod = (index: number) => {
+    const label = pnlPeriods[index];
+    const column = profitAndLoss?.Columns?.Column?.[index + 1];
+    if (!label || column?.ColTitle?.trim() !== label) return false;
+    const month = monthDates(label);
+    const period = financialPeriod(label);
+    if (!month || !period || pnlPeriods.filter(candidate => financialPeriod(candidate)?.end === period.end).length !== 1) return false;
+    const metadata = column.MetaData;
+    return metadata == null || (Array.isArray(metadata) &&
+      (!metadata.some((entry: any) => /^(StartDate|EndDate)$/.test(entry?.Name)) ||
+        reportDateColumn(profitAndLoss, month.end, month.start) === index + 1));
+  };
+  const reportedNetAt = (index: number) => alignedPnlPeriod(index) ? reportedAmount(reportedNetCells?.[index + 1]?.value) : null;
   const netIncome = pickSeries(pnlRows, [/^netincome$/, /^netoperatingincome$/], [/^net income$/, /^net operating income$/], pnlPeriods.length);
-  const grossProfit = pnlPeriods.map((_, index) => (revenue[index] || 0) - (cogs[index] || 0));
 
   const dataIndex = latestPopulatedIndex([revenue, cogs, expenses]);
   if (dataIndex < 0) throw new Error("QuickBooks is connected, but ClearCFO could not identify a non-zero income or expense period in the returned P&L.");
@@ -1088,9 +1157,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   if (endIndex > 0 && isPartialCurrentMonth(pnlPeriods[endIndex])) endIndex -= 1;
   const activePeriods = pnlPeriods.slice(0, endIndex + 1);
   const activeRevenue = revenue.slice(0, endIndex + 1);
-  const activeCogs = cogs.slice(0, endIndex + 1);
   const activeExpenses = expenses.slice(0, endIndex + 1);
-  const activeGrossProfit = grossProfit.slice(0, endIndex + 1);
 
   const balancePeriods = reportPeriods(balanceSheet);
   const balanceRows = collectRows(balanceSheet?.Rows, balancePeriods.length);
@@ -1123,11 +1190,17 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const inventoryAligned = activePeriods.map((label) => (inventoryByPeriod.has(label) ? inventoryByPeriod.get(label) as number : Number.NaN));
   const current = activePeriods.length - 1;
   const previous = current - 1;
-
+  const periodComparison = alignedPnlPeriod(current) && alignedPnlPeriod(previous) &&
+    comparableFinancialPeriods(activePeriods);
+  const hasSnapshotRevenue = (index: number) => alignedPnlPeriod(index) && hasReportedRevenue(index);
+  const grossResults = activePeriods.map((_, index) => grossResult(
+    hasSnapshotRevenue(index) ? activeRevenue[index] : null,
+    alignedPnlPeriod(index) ? reportedAmount(cogsSource?.cells[index]) : null,
+  ));
+  const currentGross = grossResults[current];
+  const priorGross = periodComparison ? grossResults[previous] : undefined;
   const currentRevenue = activeRevenue[current] || 0;
   const previousRevenue = previous >= 0 ? activeRevenue[previous] || 0 : 0;
-  const currentGrossProfit = activeGrossProfit[current] || 0;
-  const previousGrossProfit = previous >= 0 ? activeGrossProfit[previous] || 0 : 0;
   const currentCash = Number.isFinite(cashAligned[current]) ? cashAligned[current] : 0;
   const previousCash = previous >= 0 && Number.isFinite(cashAligned[previous]) ? cashAligned[previous] : 0;
   const currentInventory = Number.isFinite(inventoryAligned[current]) ? inventoryAligned[current] : 0;
@@ -1135,22 +1208,29 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const currentExpense = activeExpenses[current] || 0;
   const previousExpense = previous >= 0 ? activeExpenses[previous] || 0 : 0;
 
-  const revenueChange = previous >= 0 ? changePercent(currentRevenue, previousRevenue) : Number.NaN;
-  const grossMargin = currentRevenue ? (currentGrossProfit / currentRevenue) * 100 : 0;
-  const previousMargin = previous >= 0 && previousRevenue ? (previousGrossProfit / previousRevenue) * 100 : Number.NaN;
-  const marginChange = Number.isFinite(previousMargin) ? grossMargin - previousMargin : Number.NaN;
-  const cashChange = previous >= 0 && Number.isFinite(cashAligned[current]) && Number.isFinite(cashAligned[previous]) ? changePercent(currentCash, previousCash) : Number.NaN;
-  const inventoryChange = previous >= 0 && Number.isFinite(inventoryAligned[current]) && Number.isFinite(inventoryAligned[previous]) ? changePercent(currentInventory, previousInventory) : Number.NaN;
-  const expenseChange = previous >= 0 ? changePercent(currentExpense, previousExpense) : Number.NaN;
-  const previousCogs = previous >= 0 ? activeCogs[previous] || 0 : 0;
-  const currentCogsValue = activeCogs[current] || 0;
-  const drivers = buildDrivers(revenueChange, marginChange, cashChange, inventoryChange, expenseChange, previousCogs, currentCogsValue, previousExpense, currentExpense, previousCash, currentCash, previousInventory, currentInventory, currentRevenue, previousRevenue);
-  const operatingIncome = currentGrossProfit - currentExpense;
-  const lossDriver = operatingLossDriver(operatingIncome, currentRevenue);
+  const revenueChange = periodComparison && hasSnapshotRevenue(current) && hasSnapshotRevenue(previous) ? changePercent(currentRevenue, previousRevenue) : Number.NaN;
+  const grossMargin = currentGross.margin ?? Number.NaN;
+  const marginChange = currentGross.margin !== null && priorGross?.margin != null
+    ? currentGross.margin - priorGross.margin : Number.NaN;
+  const cashChange = periodComparison && Number.isFinite(cashAligned[current]) && Number.isFinite(cashAligned[previous]) ? changePercent(currentCash, previousCash) : Number.NaN;
+  const inventoryChange = periodComparison && Number.isFinite(inventoryAligned[current]) && Number.isFinite(inventoryAligned[previous]) ? changePercent(currentInventory, previousInventory) : Number.NaN;
+  const expenseComparable = periodComparison && hasReportedExpense(current) && hasReportedExpense(previous);
+  const expenseChange = expenseComparable ? changePercent(currentExpense, previousExpense) : Number.NaN;
+  const previousCogs = priorGross?.cogs ?? Number.NaN;
+  const currentCogsValue = currentGross.cogs ?? Number.NaN;
+  const drivers = buildDrivers(revenueChange, marginChange, cashChange, inventoryChange, expenseChange, previousCogs, currentCogsValue, previousExpense, currentExpense, previousCash, currentCash, previousInventory, currentInventory, currentRevenue, previousRevenue, { previous: activePeriods[previous], current: activePeriods[current] }, reportingCurrency);
+  const operatingIncomeRows = topLevelRows.filter((row: any) =>
+    /^(net )?operating income$/.test(clean((row?.Summary?.ColData ?? row?.ColData)?.[0]?.value)));
+  const reportedOperatingIncome = alignedPnlPeriod(current) && operatingIncomeRows.length === 1
+    ? reportedAmount((operatingIncomeRows[0].Summary?.ColData ?? operatingIncomeRows[0].ColData)?.[current + 1]?.value)
+    : null;
+  const operatingIncome = reportedOperatingIncome ??
+    (currentGross.profit !== null && hasReportedExpense(current) ? currentGross.profit - currentExpense : undefined);
+  const lossDriver = operatingLossDriver(operatingIncome, currentRevenue, reportingCurrency);
   if (lossDriver) drivers.push(lossDriver);
-  const classificationReview = buildClassificationReview(pnlRows, currentRevenue, currentCogsValue, currentExpense);
-  const pnlReconciliation = findPnlReconciliationIssue(pnlRows, activePeriods, activeRevenue, activeCogs, activeExpenses, netIncome);
-  const ratioResult = buildRatios({
+  const classificationReview = buildClassificationReview(pnlRows, currentRevenue, currentCogsValue, currentExpense, money);
+  const pnlReconciliation = findPnlReconciliationIssue(pnlRows, activePeriods, activeRevenue, grossResults.map(result => result.profit), activeExpenses, activePeriods.map((_, index) => reportedNetAt(index)));
+  const ratioResult = buildRatios(money, {
     balanceRows,
     balancePeriods,
     currentLabel: activePeriods[current],
@@ -1175,7 +1255,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const cashComparison = datedCash ??
     cashComparisonFromBalanceSheet(balanceSheet, activePeriods[current], activePeriods[previous]);
   const basis = profitAndLoss?.Header?.ReportBasis;
-  const currencyCode = profitAndLoss?.Header?.Currency;
+
   const verifiedCashFlow = month && datedCash?.opening &&
     typeof currencyCode === "string" && datedCash.currency === currencyCode &&
     balanceSheet?.Header?.ReportBasis === basis
@@ -1185,18 +1265,18 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     })
     : null;
   const alerts = buildAlerts(revenueChange, cashChange, inventoryChange, expenseChange);
-  const detailed = buildDetailedDrivers(detailReports);
+  const detailed = buildDetailedDrivers(detailReports, money);
   const reconciliationDriver: FinancialDriver | null = pnlReconciliation
     ? {
         id: "pnl-reconciliation",
         category: "Unusual Spend",
         title: "P&L totals need reconciliation",
-        observation: `QuickBooks reported net income of ${currency.format(pnlReconciliation.reportedNetIncome)} for ${pnlReconciliation.period}, while the reported revenue, COGS, expenses, and other income/expense imply ${currency.format(pnlReconciliation.expectedNetIncome)}. ClearCFO is not changing the source value.`,
+        observation: `QuickBooks reported net income of ${money(pnlReconciliation.reportedNetIncome)} for ${pnlReconciliation.period}, while the reported revenue, COGS, expenses, and other income/expense imply ${money(pnlReconciliation.expectedNetIncome)}. ClearCFO is not changing the source value.`,
         evidence: [
           `Period: ${pnlReconciliation.period}`,
-          `Reported net income: ${currency.format(pnlReconciliation.reportedNetIncome)}`,
-          `Calculated net income: ${currency.format(pnlReconciliation.expectedNetIncome)}`,
-          `Unexplained variance: ${currency.format(Math.abs(pnlReconciliation.variance))}`,
+          `Reported net income: ${money(pnlReconciliation.reportedNetIncome)}`,
+          `Calculated net income: ${money(pnlReconciliation.expectedNetIncome)}`,
+          `Unexplained variance: ${money(Math.abs(pnlReconciliation.variance))}`,
         ],
         direction: "watch",
         severity: Math.abs(pnlReconciliation.variance) >= 5000 ? "High" : "Medium",
@@ -1219,16 +1299,16 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     cashFlowStatement: detailReports.cashFlowStatement,
     previousConstraint: previousCashSqueeze,
   });
-  const marginErosion = detectMarginErosion({
+  const marginErosion = comparableFinancialPeriods(activePeriods.slice(-3)) && activePeriods.length >= 3 ? detectMarginErosion({
     periods: activePeriods,
     revenue: activeRevenue,
-    grossMargin: activeRevenue.map((value, index) => value ? (activeGrossProfit[index] / value) * 100 : Number.NaN),
+    grossMargin: grossResults.map(result => result.margin ?? Number.NaN),
     profitAndLossDetail: detailReports.profitAndLossDetail,
-    previousConstraint: previousMarginErosion,
-  });
+    previousConstraint: grossResults.slice(-3).every(result => result.margin !== null) ? previousMarginErosion : null,
+  }) : null;
   const emergingConstraints = [emergingConstraint, marginErosion].filter((constraint): constraint is EmergingConstraint => Boolean(constraint));
 
-  const kpiBreakdowns = buildKpiBreakdowns({ pnlRows, activePeriods, activeRevenue, activeCogs, activeGrossProfit, balanceRows, balancePeriods, cashByPeriod, inventoryByPeriod, netIncome });
+  const kpiBreakdowns = buildKpiBreakdowns({ pnlRows, activePeriods, activeRevenue, grossResults, reportingCurrency: typeof currencyCode === "string" ? currencyCode : undefined, comparable: periodComparison, balanceRows, balancePeriods, cashByPeriod, inventoryByPeriod, netIncome });
   const latestBalanceLabel = balancePeriods[balancePeriods.length - 1] || activePeriods[current];
   const hasNewerLiveCashColumn = latestBalanceLabel !== activePeriods[current] && cashByPeriod.has(latestBalanceLabel);
   const liveCashLabel = hasNewerLiveCashColumn ? latestBalanceLabel : activePeriods[current];
@@ -1236,7 +1316,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   const liveCashChange = liveCash - currentCash;
   const liveCashChangePct = currentCash === 0 ? Number.NaN : (liveCashChange / Math.abs(currentCash)) * 100;
   const liveCashNote = hasNewerLiveCashColumn
-    ? "Live: " + currency.format(liveCash) + " · " + formatCashAsOfDate(liveCashLabel, true)
+    ? "Live: " + formatCashEvidence(liveCash, typeof currencyCode === "string" ? currencyCode : undefined) + " · " + formatCashAsOfDate(liveCashLabel, true)
     : undefined;
   const liveCashAsOf = hasNewerLiveCashColumn
     ? formatCashAsOfDate(liveCashLabel, true).replace(/^as of /, "")
@@ -1246,7 +1326,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
 
   const trendSeries: Series[] = [
     { name: "Revenue", values: activeRevenue.slice(-12), periods: activePeriods.slice(-12) },
-    { name: "Gross Margin", values: activePeriods.slice(-12).map((_, index) => { const sourceIndex = Math.max(0, activePeriods.length - Math.min(12, activePeriods.length)) + index; return activeRevenue[sourceIndex] ? (activeGrossProfit[sourceIndex] / activeRevenue[sourceIndex]) * 100 : null; }), periods: activePeriods.slice(-12) },
+    { name: "Gross Margin", values: grossResults.slice(-12).map(result => result.margin), periods: activePeriods.slice(-12) },
     { name: "Operating Expenses", values: activeExpenses.slice(-12), periods: activePeriods.slice(-12) },
     { name: "Cash Position", values: cashAligned.slice(-12), periods: activePeriods.slice(-12) },
     { name: "Inventory", values: inventoryAligned.slice(-12), periods: activePeriods.slice(-12) },
@@ -1269,10 +1349,21 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     liveCashNote,
     inventory: currentInventory,
     inventoryChange,
-    grossProfit: currentGrossProfit,
+    grossProfit: currentGross.profit ?? undefined,
+    reportedNetIncome: { current: reportedNetAt(current), previous: periodComparison ? reportedNetAt(previous) : null },
+    reportingCurrency: typeof currencyCode === "string" ? currencyCode : undefined,
+    snapshotEvidenceVersion: SNAPSHOT_EVIDENCE_VERSION,
+    marginEvidenceVersion: MARGIN_EVIDENCE_VERSION,
+    snapshotAvailability: {
+      periodComparison,
+      revenue: hasSnapshotRevenue(current),
+      revenueComparison: periodComparison && hasSnapshotRevenue(previous),
+      grossMargin: currentGross.margin !== null,
+      grossMarginComparison: priorGross?.margin != null,
+    },
     operatingIncome,
     operatingExpense: currentExpense,
-    previousOperatingExpense: previousExpense,
+    previousOperatingExpense: expenseComparable ? previousExpense : undefined,
     attention: mergedDrivers.length,
     alerts,
     recommendation: mergedDrivers[0]?.observation || "Review the latest QuickBooks financial signals and determine the most important management action.",
@@ -1287,7 +1378,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     // Driver "current period" must be the latest COMPLETE month. activePeriods excludes
     // the partial current month; the full pnlPeriods made drivers read the empty
     // partial month ($0) as current, e.g. "largest current-period revenue stream at $0".
-    managementQuestions: buildManagementQuestions(detailReports, pnlRows, activePeriods, { revenue: currentRevenue, previousRevenue, revenueChange, currentExpense, previousExpense, expenseChange, currentCash, previousCash, cashChange, currentInventory, previousInventory, inventoryChange, marginChange }),
+    managementQuestions: buildManagementQuestions(detailReports, pnlRows, activePeriods, money, { revenue: currentRevenue, previousRevenue, revenueChange, currentExpense, previousExpense, expenseChange, currentCash, previousCash, cashChange, currentInventory, previousInventory, inventoryChange, marginChange }),
     relationships: mergedDrivers.map((driver) => driver.observation),
     detailDrivers: detailed.details,
     trendInsights: [],
@@ -1299,7 +1390,8 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     kpiBreakdowns,
     emergingConstraints,
     unknowns: [
-
+      ...(currentGross.cogs === null ? ["QuickBooks did not report usable COGS for the current period."] : []),
+      ...(priorGross?.cogs === null ? ["QuickBooks did not report usable COGS for the comparison period."] : []),
       ...ratioResult.unknowns,
       ...(cashSeries ? [] : ["QuickBooks did not return a cash balance series for the requested periods."]),
       ...(inventory ? [] : ["QuickBooks did not return an inventory balance series for the requested periods."]),

@@ -288,3 +288,333 @@ const missingOverride = excel([["Cash", 5000, 0]], undefined, [["Cash", 4000, "N
 assertNoCashPressure(missingOverride);
 assert.equal(missingOverride.cashComparison, null);
 console.log("PASS: cash dates, authoritative Excel balances, and financing direction and uniqueness");
+
+const { buildWaterfall } = await import("../src/lib/briefing/waterfall.ts");
+const detailedFlow = reconcile(report => {
+  report.Rows.Row[0].Rows = { Row: [detail("Net Income", -1.25), detail("Adjustments", 31.4)] };
+});
+assert.deepEqual(detailedFlow.operatingDetails.map(({ label, value }) => [label, value]), [
+  ["Net income", -1.25], ["Operating adjustments", 31.4],
+]);
+assert.deepEqual(buildWaterfall(detailedFlow).map(({ label, value }) => [label, value]), [
+  ["Opening cash", 100], ["Net income", -1.25], ["Operating adjustments", 31.4],
+  ["Net cash from investing", -5.15], ["Owner draws", -10], ["Loan principal repayments", -12.5],
+  ["Loan proceeds", 5], ["Owner contributions", 2], ["Other net financing cash", -2], ["Closing cash", 107.5],
+]);
+assert.equal(buildWaterfall(detailedFlow).at(-2).end, 10750);
+assert.equal(buildWaterfall({ ...detailedFlow, closing: 108 }), null);
+assert.equal(buildWaterfall({ ...detailedFlow, movement: 8 }), null);
+const badDetails = reconcile(report => {
+  report.Rows.Row[0].Rows = { Row: [detail("Net Income", 0), detail("Adjustments", 1)] };
+});
+assert.equal(badDetails.operatingDetails, undefined);
+assert.equal(buildWaterfall(badDetails)[1].label, "Net cash from operations");
+assert.ok(buildWaterfall(buildSandbox(3).verifiedCashFlow).every(step => Number.isFinite(step.end)));
+
+const incomePnl = structuredClone(pnl);
+incomePnl.Rows.Row.push(section("NetOperatingIncome", 35, undefined, "20"));
+incomePnl.Rows.Row.push({ type: "Section", group: "NetIncome", Summary: { ColData: cells("Net Income", -5, "0") } });
+const briefing = buildQuickBooksBriefing(incomePnl, balance, "Fixture");
+assert.deepEqual(briefing.reportedNetIncome, { current: -5, previous: 0 });
+assert.notEqual(briefing.operatingIncome, briefing.reportedNetIncome.current);
+incomePnl.Rows.Row.at(-1).Summary.ColData[2].value = "";
+assert.equal(buildQuickBooksBriefing(incomePnl, balance, "Fixture").reportedNetIncome.current, null);
+incomePnl.Rows.Row[0].Summary.ColData[2].value = "";
+const missingRevenue = buildQuickBooksBriefing(incomePnl, balance, "Fixture");
+assert.equal(missingRevenue.snapshotAvailability.revenue, false);
+assert.equal(missingRevenue.snapshotAvailability.revenueComparison, true);
+assert.equal(missingRevenue.snapshotAvailability.grossMargin, false);
+
+const netWorkbook = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(netWorkbook, XLSX.utils.aoa_to_sheet([
+  ["Account", "Jul 2026", "Aug 2026"], ["Revenue", 500, 400],
+  ["COGS", 100, 100], ["Operating Income", 60, 10], ["Net Income", 0, "(23.45)"],
+]), "P&L");
+assert.deepEqual(analyzeWorkbook(netWorkbook).reportedNetIncome, { current: -23.45, previous: 0 });
+console.log("PASS: Waterfall steps reconcile and the snapshot uses reported net income");
+
+for (const [previous, current, priorAvailable, currentAvailable] of [
+  ["", "", false, false],
+  ["0", "0", true, true],
+  ["", "35", false, true],
+  ["35", "", true, false],
+]) {
+  const cogsPnl = structuredClone(pnl);
+  const cogs = section("COGS", current, undefined, previous);
+  cogs.Summary.ColData[0].value = "Total Cost of Goods Sold";
+  cogsPnl.Rows.Row.splice(1, 0, cogs);
+  const margin = buildQuickBooksBriefing(cogsPnl, balance, "Fixture");
+  assert.equal(margin.snapshotAvailability.grossMargin, currentAvailable, `Current COGS: ${JSON.stringify(current)}`);
+  assert.equal(margin.snapshotAvailability.grossMarginComparison, priorAvailable, `Prior COGS: ${JSON.stringify(previous)}`);
+  if (current === "0") assert.equal(margin.grossMargin, 100);
+}
+
+for (const [prior, current, comparable] of [
+  ["Jul 2026", "Aug 2026", true],
+  ["Aug 2026", "Aug 2026", false],
+  ["August 2026", "2026-08", false],
+  ["Sep 2026", "Aug 2026", false],
+]) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", prior, current], ["Revenue", 100, 200],
+    ["COGS", 55, 80], ["Net Income", 10, 30],
+  ]), "P&L");
+  const result = analyzeWorkbook(workbook);
+  assert.equal(result.snapshotAvailability.periodComparison, comparable, `${prior} → ${current}`);
+  assert.equal(result.snapshotAvailability.revenueComparison, comparable);
+  assert.equal(result.snapshotAvailability.grossMarginComparison, comparable);
+  assert.deepEqual(result.reportedNetIncome, { current: 30, previous: comparable ? 10 : null });
+}
+
+const eurPnl = structuredClone(pnl);
+eurPnl.Header.Currency = "EUR";
+const eurBalance = structuredClone(balance);
+eurBalance.Header.Currency = "EUR";
+eurBalance.Columns.Column.splice(3, 0, column("Sep 2026", "2026-09-01", "2026-09-30"));
+const eurBank = eurBalance.Rows.Row[0].Rows.Row[0];
+eurBank.Summary.ColData[1].value = "5000";
+eurBank.Summary.ColData[2].value = "3000";
+eurBank.Summary.ColData[3] = { value: "4000" };
+const eurBriefing = buildQuickBooksBriefing(eurPnl, eurBalance, "Fixture");
+assert.equal(eurBriefing.liveCash, 4000);
+assert.match(eurBriefing.liveCashNote, /^Live: €4,000\.00 · as of/);
+assert.equal(eurBriefing.drivers.find(driver => driver.id === "cash-pressure")?.observation,
+  "Cash declined 40% from Jul 2026 to Aug 2026.");
+console.log("PASS: Blank and zero COGS, ambiguous Excel periods, live cash currency, and dated cash pressure");
+
+const { resolveSnapshotEvidence, cashDeclineQuestion, verifyCashComparison } = await import("../src/lib/briefing/snapshot-evidence.ts");
+const { comparableFinancialPeriods } = await import("../src/lib/briefing/periods.ts");
+const historical = JSON.parse(JSON.stringify(briefing));
+delete historical.snapshotEvidenceVersion;
+delete historical.snapshotAvailability;
+historical.grossMargin = 100;
+assert.equal(resolveSnapshotEvidence(historical).margin, null);
+assert.equal(resolveSnapshotEvidence(historical).revenue, null);
+assert.match(resolveSnapshotEvidence(historical).gap, /saved briefing/);
+
+for (const [periods, comparable] of [
+  [["Aug 2026", "Q3 2026"], false],
+  [["Q2 2026", "Jul 2026"], false],
+  [["Q2 2026", "Q3 2026"], true],
+  [["Dec 2025", "Jan 2026"], true],
+  [["Aug 2026", "2026-08"], false],
+]) {
+  assert.equal(comparableFinancialPeriods(periods), comparable);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", ...periods], ["Revenue", 100, 200], ["COGS", 55, 0], ["Net Income", -5, 0],
+  ]), "P&L");
+  const saved = JSON.parse(JSON.stringify(analyzeWorkbook(workbook)));
+  const snapshot = resolveSnapshotEvidence(saved);
+  assert.equal(snapshot.comparisonPeriod, comparable ? periods[0] : undefined);
+  assert.equal(snapshot.margin, 100);
+  assert.equal(snapshot.netProfit, 0);
+  assert.equal(snapshot.previousProfit, comparable ? -5 : null);
+  assert.equal(snapshot.marginChange, comparable ? 55 : null);
+  if (!comparable) assert.match(snapshot.gap, /non-overlapping/);
+}
+
+const mismatchedPeriods = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(mismatchedPeriods, XLSX.utils.aoa_to_sheet([
+  ["Account", "Jul 2026", "Aug 2026"], ["Revenue", 100, 200], ["COGS", 50, ""],
+]), "P&L");
+XLSX.utils.book_append_sheet(mismatchedPeriods, XLSX.utils.aoa_to_sheet([
+  ["Account", "Sep 2026", "Oct 2026"], ["Cash", 100, 0],
+]), "Balance Sheet");
+const savedExcel = JSON.parse(JSON.stringify(analyzeWorkbook(mismatchedPeriods)));
+assert.equal(resolveSnapshotEvidence(savedExcel).margin, null);
+assert.deepEqual(savedExcel.trendSeries.find(series => series.name === "Gross Margin").values, [50, null]);
+assert.equal(verifyCashComparison(savedExcel.cashComparison).closing.value, 0);
+assert.match(cashDeclineQuestion(savedExcel.cashComparison), /^Cash fell \$100\.00 from Sep 2026 to Oct 2026\./);
+assert.equal(cashDeclineQuestion({ ...savedExcel.cashComparison, opening: null }), null);
+assert.equal(cashDeclineQuestion({
+  ...savedExcel.cashComparison, opening: { period: "October 2026", value: 100 },
+}), null);
+assert.equal(cashDeclineQuestion({
+  opening: { period: "Aug 2026", value: 100 }, closing: { period: "Q3 2026", value: 50 },
+}), "Cash fell $50.00 from Aug 2026 to Q3 2026. What changed in collections, payments, or other cash movements over that period?");
+
+const misalignedPnl = structuredClone(pnl);
+misalignedPnl.Columns.Column[2].MetaData[0].Value = "2026-08-05";
+const misalignedSnapshot = resolveSnapshotEvidence(buildQuickBooksBriefing(misalignedPnl, balance, "Fixture"));
+assert.equal(misalignedSnapshot.revenue, null);
+assert.equal(misalignedSnapshot.comparisonPeriod, undefined);
+console.log("PASS: Saved evidence, missing values, point-in-time cash, and aligned non-overlapping reporting periods");
+
+const { withVerifiedMarginEvidence } = await import("../src/lib/briefing/snapshot-evidence.ts");
+for (const [priorCost, currentCost, expectedPrior, expectedCurrent, expectedChange] of [
+  ["", "", null, null, null],
+  ["0", "", 100, null, null],
+  ["", "0", null, 100, null],
+  ["", "60", null, 60, null],
+  ["0", "60", 100, 60, -40],
+  ["60", "0", 40, 100, 60],
+  ["0", "0", 100, 100, 0],
+]) {
+  const report = structuredClone(pnl);
+  report.Rows.Row[0].Summary.ColData[2].value = "150";
+  const subtotal = section("COGS", currentCost, undefined, priorCost);
+  subtotal.Summary.ColData[0].value = "Total Cost of Goods Sold";
+  report.Rows.Row.push(subtotal);
+  report.Rows.Row.push({ type: "Section", group: "NetIncome", Summary: { ColData: cells("Net Income", 1500, "50") } });
+  const saved = JSON.parse(JSON.stringify(buildQuickBooksBriefing(report, balance, "Fixture")));
+  const snapshot = resolveSnapshotEvidence(saved);
+  const trend = saved.trendSeries.find(series => series.name === "Gross Margin");
+  const walk = saved.kpiBreakdowns.margin;
+  assert.equal(snapshot.margin, expectedCurrent);
+  assert.equal(snapshot.marginChange, expectedChange);
+  assert.deepEqual(trend.values, [expectedPrior, expectedCurrent]);
+  if (expectedCurrent === null) {
+    assert.equal(walk, undefined);
+    assert.equal(saved.grossProfit, undefined);
+    assert.equal(saved.operatingIncome, undefined);
+    assert.ok(!saved.drivers.some(driver => ["account-classification-review", "pnl-reconciliation", "operating-loss"].includes(driver.id)));
+  } else {
+    assert.equal(walk.rows[1].current, Number(currentCost));
+    assert.equal(walk.rows[1].previous, priorCost === "" ? null : Number(priorCost));
+    assert.equal(walk.rows[2].previous, priorCost === "" ? null : 100 - Number(priorCost));
+    assert.equal(saved.grossProfit, 150 - Number(currentCost));
+    assert.match(walk.insight, /reported revenue/);
+    assert.equal(saved.drivers.some(driver => driver.id === "margin-baseline"), priorCost === "0" && currentCost === "60");
+  }
+}
+
+const savedOldWalk = JSON.parse(JSON.stringify(briefing));
+delete savedOldWalk.marginEvidenceVersion;
+savedOldWalk.grossMargin = 100;
+savedOldWalk.snapshotAvailability.grossMargin = true;
+savedOldWalk.kpiBreakdowns.margin = { insight: "Gross margin is 100% because no COGS was recorded." };
+savedOldWalk.drivers.push({ id: "account-classification-review", category: "Unusual Spend", observation: "There were no direct costs." });
+savedOldWalk.relationships.push("There were no direct costs.");
+const safeSaved = withVerifiedMarginEvidence(savedOldWalk);
+assert.equal(resolveSnapshotEvidence(safeSaved).margin, null);
+assert.equal(safeSaved.kpiBreakdowns.margin, undefined);
+assert.equal(safeSaved.relationships.includes("There were no direct costs."), false);
+assert.equal(safeSaved.operatingIncome, undefined);
+assert.equal(safeSaved.cashComparison.closing.value, 107.5);
+
+for (const [priorCost, currentCost, profit, delta] of [["0", "", null, null], ["", "0", 100, null], ["0", "25", 75, -25]]) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", "Jul 2026", "Aug 2026"], ["Revenue", 100, 100],
+    ["COGS", priorCost, currentCost], ["Operating Expenses", 40, 40],
+  ]), "P&L");
+  const saved = JSON.parse(JSON.stringify(analyzeWorkbook(workbook)));
+  assert.equal(resolveSnapshotEvidence(saved).margin, profit);
+  assert.equal(resolveSnapshotEvidence(saved).marginChange, delta);
+  assert.equal(saved.trendSeries.find(series => series.name === "Gross Margin").values.at(-1), profit);
+  assert.equal(saved.operatingIncome, profit == null ? undefined : profit - 40);
+}
+console.log("PASS: Gross margin snapshot, trends, walk, narratives and dependent calculations share reported evidence");
+
+const ratioBalance = structuredClone(balance);
+ratioBalance.Rows.Row[0].Summary.ColData[0].value = "Total Assets";
+ratioBalance.Rows.Row[0].Rows.Row.push(
+  { type: "Data", ColData: cells("Accounts Payable", 100, "100") },
+  { type: "Data", ColData: cells("Inventory", 200, "200") },
+);
+const daily = (cogs, revenue = "200") => ({ Columns: { Column: [{ ColTitle: "Account" }, { ColTitle: "Day 1" }] }, Rows: { Row: [
+  { type: "Section", group: "Income", Summary: { ColData: [{ value: "Total Income" }, { value: revenue }] } },
+  { type: "Section", group: "COGS", Summary: { ColData: [{ value: "Total Cost of Goods Sold" }, { value: cogs }] } },
+] } });
+for (const [cost, expectedDpo, expectedMtdProfit] of [["", false, undefined], ["0", true, 200]]) {
+  const report = structuredClone(pnl);
+  const expense = section("COGS", cost, undefined, "0");
+  expense.Summary.ColData[0].value = "Total Cost of Goods Sold";
+  report.Rows.Row.push(expense);
+  const result = buildQuickBooksBriefing(report, ratioBalance, "Fixture", { mtdCurrent: daily(cost), mtdPrevious: daily("0") });
+  assert.equal(result.ratios.some(ratio => ratio.id === "dpo"), expectedDpo);
+  assert.equal(result.mtdComparison.grossProfit?.current, expectedMtdProfit);
+}
+console.log("PASS: Missing COGS suppresses dependent payables ratio and MTD gross profit");
+
+const zeroRevenueBaseline = buildQuickBooksBriefing(pnl, balance, "Fixture", {
+  mtdCurrent: daily("50"),
+  mtdPrevious: daily("0", "0"),
+}).mtdComparison.grossProfit;
+assert.equal(zeroRevenueBaseline.current, 150);
+assert.equal(zeroRevenueBaseline.previous, 0);
+assert.ok(Number.isNaN(zeroRevenueBaseline.change));
+const blankRevenueBaseline = buildQuickBooksBriefing(pnl, balance, "Fixture", {
+  mtdCurrent: daily("50"),
+  mtdPrevious: daily("0", ""),
+}).mtdComparison.grossProfit;
+assert.equal(blankRevenueBaseline, undefined);
+
+const euroPnl = structuredClone(pnl);
+euroPnl.Header.Currency = "EUR";
+const euroCogs = section("COGS", "40", undefined, "25");
+euroCogs.Summary.ColData[0].value = "Total Cost of Goods Sold";
+euroPnl.Rows.Row.push(euroCogs);
+const euroBriefing = buildQuickBooksBriefing(euroPnl, balance, "Fixture");
+assert.equal(euroBriefing.reportingCurrency, "EUR");
+assert.match(euroBriefing.kpiBreakdowns.margin.insight, /COGS of €40\.00/);
+assert.doesNotMatch(euroBriefing.kpiBreakdowns.margin.insight, /\$/);
+console.log("PASS: MTD zero revenue remains reported and the margin walk uses report currency");
+
+
+for (const [periods, priorRevenue, comparable] of [
+  [["Aug 2026", "Q3 2026"], 200, false],
+  [["Aug 2026", "Aug 2026"], 200, false],
+  [["Aug 2026", "Sep 2026"], "", false],
+  [["Aug 2026", "Sep 2026"], 200, true],
+]) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", ...periods], ["Revenue", priorRevenue, 100], ["COGS", 20, 25],
+    ["Operating Expenses", 25, 100], ["Operating Income", 155, -25],
+  ]), "P&L");
+  const briefing = analyzeWorkbook(workbook);
+  assert.equal(briefing.drivers.some(driver => driver.id === "opex-growth"), comparable);
+  assert.equal(briefing.alerts.some(alert => /Operating expenses increased/.test(alert)), comparable);
+  if (!comparable) assert.doesNotMatch(briefing.recommendation, /Operating expenses increased/);
+  assert.ok(briefing.drivers.some(driver => driver.id === "operating-loss"));
+}
+
+const euroLossReport = structuredClone(euroPnl);
+euroLossReport.Rows.Row.push(section("Expenses", 165, undefined, "130"));
+const euroLoss = buildQuickBooksBriefing(euroLossReport, eurBalance, "Fixture");
+const lossFinding = euroLoss.drivers.find(driver => driver.id === "operating-loss");
+assert.match(lossFinding.observation, /operating loss of €5\.00/);
+assert.deepEqual(lossFinding.evidence, ["Operating result: -€5.00"]);
+console.log("PASS: Rejected comparisons cannot drive Excel findings or recommendations, and EUR losses use EUR throughout");
+
+for (const [inventoryPeriods, matches] of [
+  [["Jul 2026", "Aug 2026"], false],
+  [["Aug 2026", "Sep 2026"], true],
+]) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", "Aug 2026", "Sep 2026"], ["Revenue", 100, 150], ["COGS", 25, 40],
+  ]), "P&L");
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", ...inventoryPeriods], ["Inventory", 100, 250],
+  ]), "Balance Sheet");
+  const briefing = analyzeWorkbook(workbook);
+  assert.equal(briefing.inventoryMatchesPnl, matches);
+  assert.equal(briefing.inventoryChange, 150);
+  assert.deepEqual(briefing.trendSeries.find(series => series.name === "Inventory").periods, inventoryPeriods);
+}
+
+for (const [expense, reportedOperatingIncome, expectedIncome] of [
+  ["", null, undefined],
+  ["0", null, -10],
+  ["", "-12", -12],
+  ["0", "0", 0],
+]) {
+  const report = structuredClone(pnl);
+  const costs = section("COGS", 160, undefined, "75");
+  costs.Summary.ColData[0].value = "Total Cost of Goods Sold";
+  report.Rows.Row[1] = section("Expenses", expense, undefined, "0");
+  report.Rows.Row.push(costs);
+  if (reportedOperatingIncome !== null) {
+    const operating = section("NetOperatingIncome", reportedOperatingIncome, undefined, "0");
+    operating.Summary.ColData[0].value = "Net Operating Income";
+    report.Rows.Row.push(operating);
+  }
+  const briefing = buildQuickBooksBriefing(report, balance, "Fixture");
+  assert.equal(briefing.operatingIncome, expectedIncome);
+  assert.equal(briefing.drivers.some(driver => driver.id === "operating-loss"), expectedIncome < 0);
+}
+console.log("PASS: Excel inventory questions require aligned sales periods and QuickBooks operating losses require reported evidence");

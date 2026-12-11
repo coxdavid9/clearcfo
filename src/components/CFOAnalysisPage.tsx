@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { type AIAnalysis, type BriefingData, demoData } from "../lib/briefing/engine";
+import { withVerifiedMarginEvidence } from "../lib/briefing/snapshot-evidence";
 import { getActiveCompanyId, isAnalysisInputUsable, isQuickBooksCacheUsable } from "../lib/company-scoped-cache";
 
 const ANALYSIS_CACHE_KEY = "clearcfo_ai_analysis_cache_v3";
@@ -37,7 +38,7 @@ function priorityBadge(priority: string) {
 
 function analysisFingerprint(input: BriefingData, companyId: string | null) {
   return JSON.stringify({
-    analysisVersion: 7,
+    analysisVersion: 8,
     companyId,
     verifiedCashFlow: input.verifiedCashFlow,
     cashComparison: input.cashComparison,
@@ -104,7 +105,7 @@ export default function CFOAnalysisPage() {
           if (!cancelled) setHasValidBriefing(false);
           return;
         }
-        const input = briefing;
+        const input = withVerifiedMarginEvidence(briefing);
         window.localStorage.removeItem(LEGACY_ANALYSIS_CACHE_KEY);
         const fingerprint = analysisFingerprint(input, activeCompanyId);
         if (!cancelled) { setData(input); setHasValidBriefing(true); }
@@ -122,7 +123,7 @@ export default function CFOAnalysisPage() {
 
         const response = await fetch("/api/cfo-analysis", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ companyId: activeCompanyId, source: input.source, companyName: input.companyName, financialSnapshot: { operatingIncome: input.operatingIncome, grossProfit: input.grossProfit, operatingExpense: input.operatingExpense, previousOperatingExpense: input.previousOperatingExpense, revenue: input.revenue, revenueChange: input.revenueChange, grossMargin: input.grossMargin, marginChange: input.marginChange, cash: input.cash, cashChange: input.cashChange, liveCash: input.liveCash ?? null, liveCashAsOf: input.liveCashAsOf ?? null, inventory: input.inventory, inventoryChange: input.inventoryChange }, dataAvailability: input.dataAvailability ?? { cash: true, inventory: true }, trendSeries: input.trendSeries.map((series) => ({ ...series, values: series.values.slice(-12), periods: series.periods.slice(-12) })), detectedIssues: input.alerts, financialDrivers: input.drivers, driverRelationships: input.relationships, detailDrivers: input.detailDrivers, financialRatios: input.ratios ?? [], monthToDate: input.mtdComparison ?? null, varianceMovers: (input.detailDrivers ?? []).slice(0, 10), cashComparison: input.source === "upload" ? input.cashComparison ?? null : null, currentRecommendation: input.recommendation, businessHealth: input.health, analysisConfidence: input.confidence, recentRevenueTrend: input.trend.slice(-12), periods: input.periods.slice(-12), multiPeriodInsights: input.trendInsights, knownUnknowns: input.unknowns }),
+          body: JSON.stringify({ companyId: activeCompanyId, source: input.source, companyName: input.companyName, financialSnapshot: { reportingCurrency: input.reportingCurrency, operatingIncome: input.operatingIncome, grossProfit: input.grossProfit, operatingExpense: input.operatingExpense, previousOperatingExpense: input.previousOperatingExpense, revenue: input.revenue, revenueChange: input.revenueChange, grossMargin: input.grossMargin, marginChange: input.marginChange, cash: input.cash, cashChange: input.cashChange, liveCash: input.liveCash ?? null, liveCashAsOf: input.liveCashAsOf ?? null, inventory: input.inventory, inventoryChange: input.inventoryChange }, dataAvailability: input.dataAvailability ?? { cash: true, inventory: true }, trendSeries: input.trendSeries.map((series) => ({ ...series, values: series.values.slice(-12), periods: series.periods.slice(-12) })), detectedIssues: input.alerts, financialDrivers: input.drivers, driverRelationships: input.relationships, detailDrivers: input.detailDrivers, financialRatios: input.ratios ?? [], monthToDate: input.mtdComparison ?? null, varianceMovers: (input.detailDrivers ?? []).slice(0, 10), cashComparison: input.source === "upload" ? input.cashComparison ?? null : null, currentRecommendation: input.recommendation, businessHealth: input.health, analysisConfidence: input.confidence, recentRevenueTrend: input.trend.slice(-12), periods: input.periods.slice(-12), multiPeriodInsights: input.trendInsights, knownUnknowns: input.unknowns }),
         });
         const payload = await response.json();
         if (!response.ok) throw new Error(payload?.error || "ClearCFO could not generate the AI analysis.");

@@ -30,7 +30,7 @@ export default function DemoPage() {
               </p>
               <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-700">
                 You are viewing the same dashboard component our customers use, filled with clearly fictional figures.
-                Tap any KPI to switch its chart and breakdown. This page is read-only and never connects to customer accounts.
+                Use View trend or expand the detailed analysis to explore the numbers. This page is read-only and never connects to customer accounts.
               </p>
               <a href="/signup" className="mt-4 inline-flex min-h-11 items-center rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700">
                 <TrialLine button />

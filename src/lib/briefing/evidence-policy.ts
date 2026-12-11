@@ -1,10 +1,11 @@
 import type { FinancialDriver } from "./engine";
 
-const money = (value: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(value);
+import { formatCashEvidence } from "./cash-evidence";
 
-export function operatingLossDriver(operatingIncome: unknown, revenue: number): FinancialDriver | null {
+export function operatingLossDriver(operatingIncome: unknown, revenue: number, reportingCurrency?: string): FinancialDriver | null {
   if (typeof operatingIncome !== "number" || !Number.isFinite(operatingIncome) || operatingIncome >= 0) return null;
   const loss = Math.abs(operatingIncome);
+  const money = (value: number) => formatCashEvidence(value, reportingCurrency);
   return {
     id: "operating-loss", category: "Operating Expense", title: "The business is operating at a loss",
     observation: `The latest period has an operating loss of ${money(loss)}${revenue > 0 ? ` (${(loss / revenue * 100).toFixed(1)}% of revenue)` : ""}. Operating costs exceed gross profit.`,
@@ -19,7 +20,8 @@ export function operatingLossDriver(operatingIncome: unknown, revenue: number): 
 export function applyEvidencePolicy(analysis: Record<string, any>, body: Record<string, unknown>): Record<string, any> {
   const result = { ...analysis };
   const snapshot = body.financialSnapshot && typeof body.financialSnapshot === "object" ? body.financialSnapshot as Record<string, unknown> : {};
-  const loss = operatingLossDriver(snapshot.operatingIncome, typeof snapshot.revenue === "number" ? snapshot.revenue : 0);
+  const loss = operatingLossDriver(snapshot.operatingIncome, typeof snapshot.revenue === "number" ? snapshot.revenue : 0,
+    typeof snapshot.reportingCurrency === "string" ? snapshot.reportingCurrency : undefined);
   const drivers = Array.isArray(body.financialDrivers) ? body.financialDrivers : [];
   const inventoryBuild = drivers.find((driver) => driver && typeof driver === "object" && /inventory.*(?:growth|buildup)|inventory.*(?:outpacing|building)/i.test(`${driver.id} ${driver.title}`));
   const inventoryAction = /inventory|\bsku\b|\bskus\b|stock|purchas/i;
