@@ -47,8 +47,12 @@ function formatTrendValue(metricKey: string, value: number): string {
   return metricKey === "margin" ? `${value.toFixed(1)}%` : currency.format(value);
 }
 
-function KpiDrilldown({ breakdown }: { breakdown?: NonNullable<BriefingData["kpiBreakdowns"]>[keyof NonNullable<BriefingData["kpiBreakdowns"]>] }) {
+function KpiDrilldown({ breakdown, reportingCurrency }: {
+  breakdown?: NonNullable<BriefingData["kpiBreakdowns"]>[keyof NonNullable<BriefingData["kpiBreakdowns"]>];
+  reportingCurrency?: string;
+}) {
   if (!breakdown) return null;
+  const walkMoney = (value: number) => formatCashEvidence(value, reportingCurrency);
   const total = breakdown.rows.reduce((sum, row) => sum + Math.max(0, row.current), 0);
   return (
     <div className="mt-5 min-h-[220px] border-t border-slate-200 pt-5">
@@ -84,8 +88,8 @@ function KpiDrilldown({ breakdown }: { breakdown?: NonNullable<BriefingData["kpi
             <div key={row.label} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-b border-slate-100 py-2 text-sm last:border-0"
               style={breakdown.previousPeriodLabel ? { gridTemplateColumns: "minmax(0,1fr) 5.5rem 5.5rem" } : undefined}>
               <p className="font-medium text-slate-700">{row.label}</p>
-              <p className="text-right font-semibold tabular-nums text-slate-900">{currency.format(row.current)}</p>
-              {breakdown.previousPeriodLabel && <p className="text-right tabular-nums text-slate-600">{row.previous == null ? "Unavailable" : currency.format(row.previous)}</p>}
+              <p className="text-right font-semibold tabular-nums text-slate-900">{walkMoney(row.current)}</p>
+              {breakdown.previousPeriodLabel && <p className="text-right tabular-nums text-slate-600">{row.previous == null ? "Unavailable" : walkMoney(row.previous)}</p>}
             </div>
           ))}
         </div>
@@ -838,7 +842,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
             {activeMetricKey === "margin" && snapshotEvidence.margin === null && (
             <p className="mt-4 text-sm text-slate-600">Margin details are unavailable for the reporting period.</p>
           )}
-            <KpiDrilldown breakdown={activeMetricKey === "margin" && snapshotEvidence.margin === null ? undefined : activeMetricKey === "cash" && data.source === "quickbooks" && data.kpiBreakdowns?.cash
+            <KpiDrilldown reportingCurrency={data.reportingCurrency} breakdown={activeMetricKey === "margin" && snapshotEvidence.margin === null ? undefined : activeMetricKey === "cash" && data.source === "quickbooks" && data.kpiBreakdowns?.cash
               ? { ...data.kpiBreakdowns.cash, insight: "Balances shown by reported account." }
               : data.kpiBreakdowns?.[activeMetricKey]} />
           </section>

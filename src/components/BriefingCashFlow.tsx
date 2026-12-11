@@ -4,30 +4,42 @@ import { buildWaterfall } from "../lib/briefing/waterfall";
 function CashWaterfall({ flow, steps }: { flow: VerifiedCashFlow; steps: NonNullable<ReturnType<typeof buildWaterfall>> }) {
   const min = Math.min(0, ...steps.map(step => step.end));
   const max = Math.max(0, ...steps.map(step => step.end));
-  const position = (value: number) => max === min ? 50 : 3 + 94 * (value - min) / (max - min);
+  const position = (value: number) => max === min ? 50 : 4 + 92 * (max - value) / (max - min);
   return (
     <>
       <p className="mt-1 text-sm text-slate-600">{flow.start} to {flow.end} · QuickBooks · {flow.currency}{flow.basis ? ` · ${flow.basis} basis` : ""}</p>
       <figure className="mt-4">
-        <dl className="text-sm tabular-nums">
-          {steps.map((step, index) => {
-            const start = position(step.start);
-            const end = position(step.end);
-            const color = step.total ? "#0f172a" : step.value < 0 ? "#be123c" : "#2563eb";
-            return (
-              <div key={step.label} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-slate-100 py-2 xl:min-h-12 xl:grid-cols-[8rem_minmax(0,1fr)_8rem]">
-                <dt className="text-slate-700">{step.label}</dt>
-                <dd className="contents">
-                  <svg aria-hidden="true" className="hidden h-5 w-full overflow-visible xl:block" viewBox="0 0 100 20" preserveAspectRatio="none">
-                    <line x1={position(0)} x2={position(0)} y1="-14" y2="34" stroke="#cbd5e1" vectorEffect="non-scaling-stroke" />
-                    {index < steps.length - 1 && <line x1={end} x2={end} y1="10" y2="58" stroke="#64748b" strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />}
-                    <rect x={Math.min(start, end)} y="5" width={Math.abs(end - start) || 0.5} height="10" fill={color} />
-                  </svg>
-                  <span className="text-right font-semibold text-slate-900">{formatCashEvidence(step.value, flow.currency, !step.total)}</span>
-                </dd>
-              </div>
-            );
-          })}
+        <div className="hidden overflow-x-auto rounded focus-visible:outline-blue-600 xl:block" tabIndex={0} role="region" aria-label="Cash waterfall">
+          <dl className="grid pb-2 text-center text-xs tabular-nums" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(5.5rem, 1fr))` }}>
+            {steps.map((step, index) => {
+              const start = position(step.start);
+              const end = position(step.end);
+              const incoming = index > 0 ? position(steps[index - 1].end) : null;
+              const color = step.total ? "bg-slate-900" : step.value < 0 ? "bg-rose-700" : "bg-blue-600";
+              return (
+                <div key={index}>
+                  <dt>
+                    <div aria-hidden="true" className="relative h-40 bg-slate-50">
+                      <div className="absolute inset-x-0 border-t border-slate-300" style={{ top: `${position(0)}%` }} />
+                      {incoming !== null && <div className="absolute left-0 w-1/4 border-t border-dashed border-slate-500" style={{ top: `${incoming}%` }} />}
+                      {index < steps.length - 1 && <div className="absolute right-0 w-1/4 border-t border-dashed border-slate-500" style={{ top: `${end}%` }} />}
+                      <div className={`absolute left-1/4 w-1/2 ${color}`} style={{ top: `${Math.min(start, end)}%`, height: `${Math.abs(end - start)}%`, minHeight: 2 }} />
+                    </div>
+                    <span className="mt-2 block px-1 text-slate-700">{step.label}</span>
+                  </dt>
+                  <dd className="break-words px-1 font-semibold text-slate-900">{formatCashEvidence(step.value, flow.currency, !step.total)}</dd>
+                </div>
+              );
+            })}
+          </dl>
+        </div>
+        <dl className="text-sm tabular-nums xl:hidden">
+          {steps.map((step, index) => (
+            <div key={index} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-slate-100 py-2">
+              <dt className="text-slate-700">{step.label}</dt>
+              <dd className="text-right font-semibold text-slate-900">{formatCashEvidence(step.value, flow.currency, !step.total)}</dd>
+            </div>
+          ))}
         </dl>
         <figcaption className="mt-3 text-sm text-slate-600">
           Net change {formatCashEvidence(flow.movement, flow.currency, true)}

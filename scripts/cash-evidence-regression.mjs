@@ -514,8 +514,8 @@ ratioBalance.Rows.Row[0].Rows.Row.push(
   { type: "Data", ColData: cells("Accounts Payable", 100, "100") },
   { type: "Data", ColData: cells("Inventory", 200, "200") },
 );
-const daily = cogs => ({ Columns: { Column: [{ ColTitle: "Account" }, { ColTitle: "Day 1" }] }, Rows: { Row: [
-  { type: "Section", group: "Income", Summary: { ColData: [{ value: "Total Income" }, { value: "200" }] } },
+const daily = (cogs, revenue = "200") => ({ Columns: { Column: [{ ColTitle: "Account" }, { ColTitle: "Day 1" }] }, Rows: { Row: [
+  { type: "Section", group: "Income", Summary: { ColData: [{ value: "Total Income" }, { value: revenue }] } },
   { type: "Section", group: "COGS", Summary: { ColData: [{ value: "Total Cost of Goods Sold" }, { value: cogs }] } },
 ] } });
 for (const [cost, expectedDpo, expectedMtdProfit] of [["", false, undefined], ["0", true, 200]]) {
@@ -528,3 +528,27 @@ for (const [cost, expectedDpo, expectedMtdProfit] of [["", false, undefined], ["
   assert.equal(result.mtdComparison.grossProfit?.current, expectedMtdProfit);
 }
 console.log("PASS: Missing COGS suppresses dependent payables ratio and MTD gross profit");
+
+const zeroRevenueBaseline = buildQuickBooksBriefing(pnl, balance, "Fixture", {
+  mtdCurrent: daily("50"),
+  mtdPrevious: daily("0", "0"),
+}).mtdComparison.grossProfit;
+assert.equal(zeroRevenueBaseline.current, 150);
+assert.equal(zeroRevenueBaseline.previous, 0);
+assert.ok(Number.isNaN(zeroRevenueBaseline.change));
+const blankRevenueBaseline = buildQuickBooksBriefing(pnl, balance, "Fixture", {
+  mtdCurrent: daily("50"),
+  mtdPrevious: daily("0", ""),
+}).mtdComparison.grossProfit;
+assert.equal(blankRevenueBaseline, undefined);
+
+const euroPnl = structuredClone(pnl);
+euroPnl.Header.Currency = "EUR";
+const euroCogs = section("COGS", "40", undefined, "25");
+euroCogs.Summary.ColData[0].value = "Total Cost of Goods Sold";
+euroPnl.Rows.Row.push(euroCogs);
+const euroBriefing = buildQuickBooksBriefing(euroPnl, balance, "Fixture");
+assert.equal(euroBriefing.reportingCurrency, "EUR");
+assert.match(euroBriefing.kpiBreakdowns.margin.insight, /COGS of €40\.00/);
+assert.doesNotMatch(euroBriefing.kpiBreakdowns.margin.insight, /\$/);
+console.log("PASS: MTD zero revenue remains reported and the margin walk uses report currency");

@@ -459,9 +459,12 @@ function buildDayMatchedComparison(mtdCurrent: any, mtdPrevious: any): MtdCompar
   const previousRevenue = metric(previousRows, previousPeriods.length, revenueGroups, revenueLabels, [/revenue/, /^sales$/]);
   if (currentRevenue === 0 && previousRevenue === 0) return null;
 
-  const currentProfit = grossResult(reportedSum(pickSeriesRow(currentRows, revenueGroups, revenueLabels), currentPeriods.length),
+  const reportedRevenueRow = (rows: ReportNode[]) =>
+    rows.find(row => row.type === "Section" && revenueGroups.some(pattern => pattern.test(clean(row.group)))) ??
+    rows.find(row => revenueLabels.some(pattern => pattern.test(clean(row.label))));
+  const currentProfit = grossResult(reportedSum(reportedRevenueRow(currentRows), currentPeriods.length),
     reportedSum(reportedCogsRow(currentRows), currentPeriods.length)).profit;
-  const priorProfit = grossResult(reportedSum(pickSeriesRow(previousRows, revenueGroups, revenueLabels), previousPeriods.length),
+  const priorProfit = grossResult(reportedSum(reportedRevenueRow(previousRows), previousPeriods.length),
     reportedSum(reportedCogsRow(previousRows), previousPeriods.length)).profit;
   const currentExpense = metric(currentRows, currentPeriods.length, expenseGroups, expenseLabels, [/expense/]);
   const previousExpense = metric(previousRows, previousPeriods.length, expenseGroups, expenseLabels, [/expense/]);
@@ -786,6 +789,7 @@ function buildKpiBreakdowns(args: {
   activePeriods: string[];
   activeRevenue: number[];
   grossResults: ReturnType<typeof grossResult>[];
+  reportingCurrency?: string;
   comparable: boolean;
   balanceRows: ReportNode[];
   balancePeriods: string[];
@@ -793,7 +797,7 @@ function buildKpiBreakdowns(args: {
   inventoryByPeriod: Map<string, number>;
   netIncome: number[] | null;
 }): KpiBreakdowns {
-  const { pnlRows, activePeriods, activeRevenue, grossResults, comparable, balanceRows, balancePeriods, cashByPeriod, netIncome } = args;
+  const { pnlRows, activePeriods, activeRevenue, grossResults, reportingCurrency, comparable, balanceRows, balancePeriods, cashByPeriod, netIncome } = args;
   const currentIndex = activePeriods.length - 1;
   const previousIndex = currentIndex - 1;
   if (currentIndex < 0) return {};
@@ -833,7 +837,7 @@ function buildKpiBreakdowns(args: {
       { label: "Less: COGS", current: gross.cogs, previous: priorGross?.cogs ?? null },
       { label: "= Gross profit", current: gross.profit, previous: priorGross?.profit ?? null },
     ],
-    insight: `Gross margin is ${formatPercent(gross.margin)} based on reported revenue of ${currency.format(gross.revenue)} and COGS of ${currency.format(gross.cogs)}.`,
+    insight: `Gross margin is ${formatPercent(gross.margin)} based on reported revenue of ${formatCashEvidence(gross.revenue, reportingCurrency)} and COGS of ${formatCashEvidence(gross.cogs, reportingCurrency)}.`,
   } : undefined;
 
   const liquidCashPattern = [/^checking$/, /^savings$/, /^cash$/, /^cash on hand$/, /^undeposited funds$/];
@@ -1282,7 +1286,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
   }) : null;
   const emergingConstraints = [emergingConstraint, marginErosion].filter((constraint): constraint is EmergingConstraint => Boolean(constraint));
 
-  const kpiBreakdowns = buildKpiBreakdowns({ pnlRows, activePeriods, activeRevenue, grossResults, comparable: periodComparison, balanceRows, balancePeriods, cashByPeriod, inventoryByPeriod, netIncome });
+  const kpiBreakdowns = buildKpiBreakdowns({ pnlRows, activePeriods, activeRevenue, grossResults, reportingCurrency: typeof currencyCode === "string" ? currencyCode : undefined, comparable: periodComparison, balanceRows, balancePeriods, cashByPeriod, inventoryByPeriod, netIncome });
   const latestBalanceLabel = balancePeriods[balancePeriods.length - 1] || activePeriods[current];
   const hasNewerLiveCashColumn = latestBalanceLabel !== activePeriods[current] && cashByPeriod.has(latestBalanceLabel);
   const liveCashLabel = hasNewerLiveCashColumn ? latestBalanceLabel : activePeriods[current];
