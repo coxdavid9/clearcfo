@@ -11,7 +11,13 @@ const policyUrl = dataUrl(compile(await read("../src/lib/briefing/evidence-polic
 const scenarioUrl = dataUrl(compile(await read("../src/lib/scenario-detection.ts")));
 const { applyEvidencePolicy, operatingLossDriver } = await import(policyUrl);
 const cashEvidenceUrl = dataUrl(compile(await read("../src/lib/briefing/cash-evidence.ts")));
+const periodsUrl = dataUrl(compile(await read("../src/lib/briefing/periods.ts")));
+const snapshotEvidenceUrl = dataUrl(compile(await read("../src/lib/briefing/snapshot-evidence.ts"))
+  .replace('from "./cash-evidence"', `from "${cashEvidenceUrl}"`)
+  .replace('from "./periods"', `from "${periodsUrl}"`));
 const engineJs = compile(await read("../src/lib/briefing/engine.ts"))
+  .replace('from "./periods"', `from "${periodsUrl}"`)
+  .replace('from "./snapshot-evidence"', `from "${snapshotEvidenceUrl}"`)
   .replace('import * as XLSX from "xlsx";', 'const XLSX = globalThis.__insightXlsx;')
   .replace('from "./cash-evidence"', `from "${cashEvidenceUrl}"`)
   .replace('from "./evidence-policy"', `from "${policyUrl}"`)
@@ -92,6 +98,8 @@ assert.equal(healthy.actions.length, 0);
 // Exercise the QuickBooks builder too, using the same reported costs.
 const constraintsUrl = dataUrl(compile(await read("../src/lib/briefing/emerging-constraints.ts")));
 const qbJs = compile(await read("../src/lib/quickbooks-briefing.ts"))
+  .replace('from "./briefing/periods"', `from "${periodsUrl}"`)
+  .replace('from "./briefing/snapshot-evidence"', `from "${snapshotEvidenceUrl}"`)
   .replace('from "./briefing/cash-evidence"', `from "${cashEvidenceUrl}"`)
   .replace('from "./briefing/engine"', `from "${engineUrl}"`)
   .replace('from "./briefing/evidence-policy"', `from "${policyUrl}"`)
