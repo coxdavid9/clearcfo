@@ -1027,17 +1027,22 @@ function cashComparisonFromBalanceSheet(report: any, current: string, previous?:
   const collectSections = (rows: any[]): any[] => rows.flatMap(row =>
     row?.Summary ? [row, ...collectSections(row?.Rows?.Row ?? [])] : collectSections(row?.Rows?.Row ?? []));
   const rows = collectSections(report?.Rows?.Row ?? []);
-  const cashTotals = rows.filter((row: any) => {
-    const label = clean(row?.Summary?.ColData?.[0]?.value);
-    return /^total cash( and cash equivalents| and bank)?$/.test(label);
-  });
+  const cashTotals = rows.filter((row: any) =>
+    /^total cash( and cash equivalents| and bank)?$/.test(clean(row?.Summary?.ColData?.[0]?.value)));
   const bankTotals = rows.filter((row: any) =>
     clean(row?.Summary?.ColData?.[0]?.value) === "total bank accounts" &&
     (!requireDates || row.group === "BankAccounts"));
-  // Use the reported cash subtotal when present. A nested bank subtotal
-  // can overlap it, so never add the two or sum account names here.
   const totals = cashTotals.length ? cashTotals : bankTotals;
   if (totals.length !== 1) return null;
+
+  // Undeposited Funds can be reported separately under Other Current Assets.
+  // An explicit cash subtotal takes precedence and must not be added to a
+  // nested bank subtotal or account.
+  const undeposited = cashTotals.length ? [] : rows
+    .filter((row: any) => row.group === "OtherCurrentAssets")
+    .flatMap((row: any) => (row.Rows?.Row ?? []).filter((child: any) =>
+      child?.type === "Data" && clean(child.ColData?.[0]?.value) === "undeposited funds"));
+  if (undeposited.length > 1) return null;
   const point = (period?: string) => {
     if (!period) return null;
     const matches = columns.flatMap((column: any, index: number) => index > 0 && column?.ColTitle?.trim() === period ? [index] : []);
@@ -1045,7 +1050,8 @@ function cashComparisonFromBalanceSheet(report: any, current: string, previous?:
     const month = monthDates(period);
     if (requireDates && (!month || reportDateColumn(report, month.end) !== matches[0])) return null;
     const value = reportedAmount(totals[0].Summary.ColData[matches[0]]?.value);
-    return value === null ? null : { period, value };
+    const deposits = undeposited.length ? reportedAmount(undeposited[0].ColData[matches[0]]?.value) : 0;
+    return value === null || deposits === null ? null : { period, value: value + deposits };
   };
   const closing = point(current);
   return closing ? { opening: point(previous), closing, currency: report?.Header?.Currency } : null;
@@ -1151,15 +1157,23 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     operatingExpense: currentExpense,
     inventory: Number.isFinite(inventoryAligned[current]) ? inventoryAligned[current] : Number.NaN,
   });
-  const cashComparison = cashComparisonFromBalanceSheet(balanceSheet, activePeriods[current], activePeriods[previous]);
-  const month = monthDates(activePeriods[current]);
-  const datedCash = cashComparisonFromBalanceSheet(balanceSheet, activePeriods[current], activePeriods[previous], true);
-  const priorMonth = datedCash?.opening && monthDates(datedCash.opening.period);
+  // Select the latest completed statement month for the bridge, including
+  // explicitly reported zero-activity months that KPI selection may skip.
+  const today = new Date().toISOString().slice(0, 10);
+  const cashPeriod = pnlPeriods.flatMap(period => {
+    const month = monthDates(period);
+    return month && month.end < today && reportDateColumn(profitAndLoss, month.end, month.start) !== null
+      ? [{ period, month }] : [];
+  }).sort((a, b) => b.month.end.localeCompare(a.month.end))[0];
+  const month = cashPeriod?.month;
+  const balanceColumn = month ? reportDateColumn(balanceSheet, month.priorEnd) : null;
+  const previousCashPeriod = balanceColumn === null ? undefined : balanceSheet.Columns.Column[balanceColumn]?.ColTitle?.trim();
+  const datedCash = cashPeriod && cashComparisonFromBalanceSheet(balanceSheet, cashPeriod.period, previousCashPeriod, true);
+  const cashComparison = datedCash ??
+    cashComparisonFromBalanceSheet(balanceSheet, activePeriods[current], activePeriods[previous]);
   const basis = profitAndLoss?.Header?.ReportBasis;
   const currencyCode = profitAndLoss?.Header?.Currency;
-  const verifiedCashFlow = month && priorMonth?.end === month.priorEnd && datedCash?.opening &&
-    reportDateColumn(profitAndLoss, month.end, month.start) !== null &&
-    month.end <= new Date().toISOString().slice(0, 10) &&
+  const verifiedCashFlow = month && datedCash?.opening &&
     typeof currencyCode === "string" && datedCash.currency === currencyCode &&
     balanceSheet?.Header?.ReportBasis === basis
     ? reconcileQuickBooksCashFlow(detailReports.cashFlowStatement, {

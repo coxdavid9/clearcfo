@@ -59,7 +59,6 @@ assert.deepEqual(verified.financingDetails.map(line => [line.label, line.value, 
   ["Loan proceeds", 5, "Loan Proceeds"], ["Owner contributions", 2, "Owner Contributions"],
 ]);
 for (const invalid of [
-  report => { report.Rows.Row.splice(4, 1); },
   report => { report.Rows.Row[4].Summary.ColData[2].value = " "; },
   report => { report.Rows.Row[1].Summary.ColData[2].value = "(oops)"; },
   report => { report.Rows.Row[0].Summary.ColData[2].value = "30.16"; },
@@ -75,7 +74,6 @@ for (const invalid of [
   // Intuit's published CashFlow example carries this label in OperatingActivities.Summary.
   // Keep the numeric tie to show that reconciliation alone cannot verify the classification.
   report => { report.Rows.Row[0].Summary.ColData[0].value = "Total Adjustments to reconcile Net Income to Net Cash provided by operations:"; },
-  report => { delete report.Header.ReportBasis; },
   report => { report.Header.ReportBasis = "Cash"; },
 ]) assert.equal(reconcile(invalid), null);
 assert.equal(reconcile(() => {}, { ...context, closing: 108 }), null);
@@ -130,6 +128,72 @@ const noOpening = structuredClone(balance);
 noOpening.Rows.Row[0].Rows.Row[0].Summary.ColData[1].value = "";
 assert.equal(qb(statement, noOpening).verifiedCashFlow, null);
 assert.equal(qb(statement, noOpening).cashComparison.opening, null);
+
+// Reduced fixture preserving the structure and amounts of the minor-version 75
+// sandbox exports. The originals and account identifiers stay outside the repo.
+const monthlyColumns = [
+  columns[0], column("Aug 2026", "2026-08-01", "2026-08-31"), column("Sep 2026", "2026-09-01", "2026-09-30"),
+  column("Oct 2026", "2026-10-01", "2026-10-31"), column("Nov 2026", "2026-11-01", "2026-11-30"),
+];
+const monthlyCells = (label, amounts) => [{ value: label }, ...amounts.map(value => ({ value }))];
+const monthlySection = (group, label, amounts, children) => ({
+  type: "Section", group, Summary: { ColData: monthlyCells(label, amounts) },
+  ...(children ? { Rows: { Row: children } } : {}),
+});
+const monthlyLine = (label, amounts) => ({ type: "Data", ColData: monthlyCells(label, amounts) });
+const monthlyHeader = { ...header, StartPeriod: "2026-09-01", EndPeriod: "2026-11-30" };
+const sandboxPnl = { Header: monthlyHeader, Columns: { Column: monthlyColumns.filter((_, i) => i !== 1) }, Rows: { Row: [
+  monthlySection("Income", "Total Income", ["0.00", "55.00", "0.00"]),
+  monthlySection("Expenses", "Total Expenses", ["1034.00", "0.00", "0.00"]),
+] } };
+const sandboxBalance = { Header: { ...monthlyHeader, StartPeriod: "2026-08-01" }, Columns: { Column: monthlyColumns }, Rows: { Row: [
+  monthlySection("TotalAssets", "TOTAL ASSETS", [], [
+    monthlySection("CurrentAssets", "Total Current Assets", [], [
+      monthlySection("BankAccounts", "Total Bank Accounts", ["2101.00", "-37736.48", "-37681.48", "-37681.48"]),
+      monthlySection("OtherCurrentAssets", "Total Other Current Assets", ["2658.77", "596.25", "596.25", "596.25"], [
+        monthlyLine("Undeposited Funds", ["2062.52", "0.00", "0.00", "0.00"]),
+      ]),
+    ]),
+  ]),
+] } };
+const sandboxCash = { Header: { ...monthlyHeader, ReportName: "CashFlow" }, Columns: sandboxPnl.Columns, Rows: { Row: [
+  monthlySection("OperatingActivities", sectionLabels.OperatingActivities, ["-1900.00", "55.00", "0.00"]),
+  monthlySection("FinancingActivities", sectionLabels.FinancingActivities, ["-40000.00", "0.00", "0.00"], [
+    monthlyLine("Owners Equity", ["-40000.00", "", ""]),
+  ]),
+  monthlySection("CashIncrease", "Net cash increase for period", ["-41900.00", "55.00", "0.00"]),
+] } };
+delete sandboxCash.Header.ReportBasis;
+const buildSandbox = (lastPeriod, cashReport = sandboxCash, balanceReport = sandboxBalance, pnlReport = sandboxPnl) =>
+  buildQuickBooksBriefing({ ...pnlReport, Columns: { Column: pnlReport.Columns.Column.slice(0, lastPeriod + 1) } },
+    balanceReport, "Fixture", { cashFlowStatement: cashReport });
+
+for (const [period, opening, closing, movement] of [
+  [1, 4163.52, -37736.48, -41900], [2, -37736.48, -37681.48, 55], [3, -37681.48, -37681.48, 0],
+]) {
+  const bridge = buildSandbox(period).verifiedCashFlow;
+  assert.ok(bridge);
+  assert.deepEqual([bridge.opening, bridge.closing, bridge.movement], [opening, closing, movement]);
+  assert.equal(bridge.basis, null);
+  assert.equal(bridge.sections.length, 2);
+  assert.deepEqual(bridge.financingDetails, []);
+}
+assert.equal(buildSandbox(3).verifiedCashFlow.end, "2026-11-30");
+const missingDeposits = structuredClone(sandboxBalance);
+missingDeposits.Rows.Row[0].Rows.Row[0].Rows.Row[1].Rows.Row[0].ColData[1].value = "";
+assert.equal(buildSandbox(1, sandboxCash, missingDeposits).verifiedCashFlow, null);
+const blankSubtotal = structuredClone(sandboxCash);
+blankSubtotal.Rows.Row[1].Summary.ColData[3].value = "";
+assert.equal(buildSandbox(3, blankSubtotal).verifiedCashFlow, null);
+const unknownSection = structuredClone(sandboxCash);
+unknownSection.Rows.Row.push(monthlySection("Unrecognized", "Unrecognized amounts", ["0", "0", "0"]));
+assert.equal(buildSandbox(3, unknownSection).verifiedCashFlow, null);
+const incompatibleBasis = structuredClone(sandboxCash);
+incompatibleBasis.Header.ReportBasis = "Cash";
+assert.equal(buildSandbox(3, incompatibleBasis).verifiedCashFlow, null);
+const badEndpoint = structuredClone(sandboxCash);
+badEndpoint.Rows.Row.push(monthlySection("CashBegin", "Beginning Cash", ["", "", ""]));
+assert.equal(buildSandbox(3, badEndpoint).verifiedCashFlow, null);
 
 for (const file of ["ClearCFO_Demo_Financials.xlsx", "ClearCFO_Multi_Period_Test_Financials.xlsx"]) {
   const workbook = XLSX.read(readFileSync(new URL("../demo-data/" + file, import.meta.url)), { cellDates: true });

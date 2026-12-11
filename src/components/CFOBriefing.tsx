@@ -780,7 +780,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
           <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm" aria-labelledby="cash-flow-heading">
             <p id="cash-flow-heading" className="text-xs font-bold uppercase tracking-[0.18em] text-slate-500">CASH FLOW</p>
             {verifiedCashFlow ? <>
-              <p className="mt-1 text-xs text-slate-500">QuickBooks · {verifiedCashFlow.start} to {verifiedCashFlow.end} · {verifiedCashFlow.basis} basis</p>
+              <p className="mt-1 text-xs text-slate-500">QuickBooks · {verifiedCashFlow.start} to {verifiedCashFlow.end}{verifiedCashFlow.basis ? ` · ${verifiedCashFlow.basis} basis` : ""}</p>
               <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 text-sm">
                 <dt>Opening cash</dt><dd>{formatCashEvidence(verifiedCashFlow.opening, verifiedCashFlow.currency)}</dd>
                 {verifiedCashFlow.sections.map(line => <div key={line.label} className="contents">
@@ -795,6 +795,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
                     <span>{line.label}</span><span>{formatCashEvidence(line.value, verifiedCashFlow.currency, true)}</span>
                   </li>)}</ul>
                 </div>}
+              {verifiedCashFlow.balanceSheetEndpoints && <p className="mt-3 text-xs text-slate-500">Cash balances checked against the QuickBooks balance sheet.</p>}
               <p className="mt-3 text-xs text-slate-500">Financing details appear when the report identifies them separately.</p>
             </> : <>
               {cashComparison && <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 text-sm">

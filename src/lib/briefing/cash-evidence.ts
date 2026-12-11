@@ -10,9 +10,10 @@ export type VerifiedCashFlow = {
   start: string;
   end: string;
   currency: string;
-  basis: string;
+  basis: string | null;
   opening: number;
   closing: number;
+  balanceSheetEndpoints?: boolean;
   movement: number;
   sections: CashFlowLine[];
   financingDetails: CashFlowLine[];
@@ -92,8 +93,11 @@ export function reconcileQuickBooksCashFlow(
   const header = report?.Header;
   const options = Array.isArray(header?.Option) ? header.Option : [];
   if (options.some((option: any) => option?.Name === "NoReportData" && option.Value === "true")) return null;
+  // CashFlow can omit ReportBasis. Accept the cash movements alongside
+  // matching accrual statements only, and leave the source basis unspecified.
   if (header?.ReportName !== "CashFlow" || header.Currency !== currency ||
-      !["Accrual", "Cash"].includes(basis) || header.ReportBasis !== basis ||
+      !["Accrual", "Cash"].includes(basis) ||
+      (header.ReportBasis === undefined ? basis !== "Accrual" : header.ReportBasis !== basis) ||
       !(header.StartPeriod <= start && header.EndPeriod >= end)) return null;
   const precision = currencyPrecision(currency);
   if (precision === null) return null;
@@ -102,17 +106,27 @@ export function reconcileQuickBooksCashFlow(
   if (index === null) return null;
   const rows: ReportRow[] = report?.Rows?.Row;
   if (!Array.isArray(rows)) return null;
-  const pick = (...groups: string[]) => {
-    const matching = rows.filter(row => row?.group && groups.includes(row.group));
-    return matching.length === 1 ? reportLine(matching[0], index) : null;
+  const groupsByName = new Map<string, ReportRow>();
+  const supportedGroups = new Set([...Object.keys(groups), "CashBegin", "CashEnd", "CashIncrease", "NetCashIncrease"]);
+  for (const row of rows) {
+    if (!row?.group || !supportedGroups.has(row.group) || groupsByName.has(row.group)) return null;
+    groupsByName.set(row.group, row);
+  }
+  const endpoint = (group: string, balanceSheetValue: number) => {
+    const row = groupsByName.get(group);
+    return row ? reportLine(row, index)?.value ?? null : balanceSheetValue;
   };
-  const opening = pick("CashBegin");
-  const closing = pick("CashEnd");
-  const movement = pick("NetCashIncrease", "CashIncrease");
-  if (!opening || !closing || !movement) return null;
+  const opening = endpoint("CashBegin", context.opening);
+  const closing = endpoint("CashEnd", context.closing);
+  if (groupsByName.has("CashIncrease") && groupsByName.has("NetCashIncrease")) return null;
+  const movementRow = groupsByName.get("CashIncrease") ?? groupsByName.get("NetCashIncrease");
+  const movement = movementRow && reportLine(movementRow, index);
+  if (opening === null || closing === null || !movement) return null;
   const sections: CashFlowLine[] = [];
   for (const [group, label] of Object.entries(groups)) {
-    const section = pick(group);
+    const row = groupsByName.get(group);
+    if (!row) continue;
+    const section = reportLine(row, index);
     if (!section) return null;
     // Intuit's older CashFlow example places an adjustments subtotal in the
     // operating section Summary. Only label a subtotal as net cash when the
@@ -123,28 +137,30 @@ export function reconcileQuickBooksCashFlow(
     sections.push({ ...section, label });
   }
   const total = (lines: CashFlowLine[]) => lines.reduce((sum, line) => sum + minorUnits(line.value), 0);
-  if (![opening.value, closing.value, movement.value, context.opening, context.closing, ...sections.map(line => line.value)]
+  if (!sections.length || ![opening, closing, movement.value, context.opening, context.closing, ...sections.map(line => line.value)]
         .every(value => Number.isSafeInteger(minorUnits(value))) ||
       total(sections) !== minorUnits(movement.value) ||
-      minorUnits(opening.value) + minorUnits(movement.value) !== minorUnits(closing.value) ||
-      minorUnits(opening.value) !== minorUnits(context.opening) ||
-      minorUnits(closing.value) !== minorUnits(context.closing)) return null;
+      minorUnits(opening) + minorUnits(movement.value) !== minorUnits(closing) ||
+      minorUnits(opening) !== minorUnits(context.opening) ||
+      minorUnits(closing) !== minorUnits(context.closing)) return null;
 
-  const financing = rows.find(row => row?.group === "FinancingActivities");
+  const financing = groupsByName.get("FinancingActivities");
+  const financingSubtotal = financing && reportLine(financing, index);
   const detailRows = financing?.Rows?.Row;
   // Direct detail lines only. If the source nests or aggregates its lines, keep
   // the reconciled section total and leave the financing breakdown unavailable.
   let financingDetails: CashFlowLine[] = [];
-  if (Array.isArray(detailRows) && detailRows.every(row => row?.type === "Data" && !row.Rows && !row.Summary)) {
+  if (financingSubtotal && financingSubtotal.value !== 0 && Array.isArray(detailRows) && detailRows.every(row => row?.type === "Data" && !row.Rows && !row.Summary)) {
     const details = detailRows.map(row => reportLine(row, index));
     if (details.every((line): line is CashFlowLine => line !== null) &&
-        total(details) === minorUnits(sections[2].value)) {
+        total(details) === minorUnits(financingSubtotal.value)) {
       financingDetails = details.flatMap(line => {
         const label = financingLabels.get(line.label.toLowerCase());
         return label ? [{ ...line, label }] : [];
       });
     }
   }
-  return { source: "QuickBooks CashFlow", start, end, currency, basis,
-    opening: opening.value, closing: closing.value, movement: movement.value, sections, financingDetails };
+  return { source: "QuickBooks CashFlow", start, end, currency, basis: header.ReportBasis ?? null,
+    opening, closing, balanceSheetEndpoints: !groupsByName.has("CashBegin") || !groupsByName.has("CashEnd"),
+    movement: movement.value, sections, financingDetails };
 }
