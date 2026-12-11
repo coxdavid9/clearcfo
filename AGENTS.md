@@ -1,0 +1,3 @@
+# ClearCFO contributor instructions
+
+Before design, copy, email, marketing or briefing work, read [docs/brand/README.md](docs/brand/README.md) and its linked guides. Use the actual [production logo](public/logo.png); never redraw it. Preserve existing financial calculations, tenant isolation and approved product decisions. Use verified source data for all financial examples. Treat proposed designs as proposals, not approved production changes. Keep changes scoped, open a PR, verify all required CI checks pass on the exact head commit, and merge only when authorized. Never publish or deploy unapproved changes. Do not place credentials or customer financial data in brand documentation.
