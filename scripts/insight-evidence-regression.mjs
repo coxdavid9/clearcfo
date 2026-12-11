@@ -7,10 +7,11 @@ globalThis.__insightXlsx = XLSX;
 const dataUrl = source => "data:text/javascript;base64," + Buffer.from(source).toString("base64");
 const compile = source => ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
 const read = file => fs.readFile(new URL(file, import.meta.url), "utf8");
-const policyUrl = dataUrl(compile(await read("../src/lib/briefing/evidence-policy.ts")));
+const cashEvidenceUrl = dataUrl(compile(await read("../src/lib/briefing/cash-evidence.ts")));
+const policyUrl = dataUrl(compile(await read("../src/lib/briefing/evidence-policy.ts"))
+  .replace('from "./cash-evidence"', `from "${cashEvidenceUrl}"`));
 const scenarioUrl = dataUrl(compile(await read("../src/lib/scenario-detection.ts")));
 const { applyEvidencePolicy, operatingLossDriver } = await import(policyUrl);
-const cashEvidenceUrl = dataUrl(compile(await read("../src/lib/briefing/cash-evidence.ts")));
 const periodsUrl = dataUrl(compile(await read("../src/lib/briefing/periods.ts")));
 const snapshotEvidenceUrl = dataUrl(compile(await read("../src/lib/briefing/snapshot-evidence.ts"))
   .replace('from "./cash-evidence"', `from "${cashEvidenceUrl}"`)
@@ -45,7 +46,7 @@ const briefing = analyzeWorkbook(workbook);
 assert.equal(briefing.operatingIncome, -124375.5534055784);
 assert.ok(briefing.drivers.some(driver => driver.id === "operating-loss" && driver.severity === "High"));
 assert.ok(briefing.drivers.some(driver => driver.id === "inventory-growth"));
-assert.match(buildDeterministicExecutiveSummary(briefing), /operating loss of \$124,376/);
+assert.match(buildDeterministicExecutiveSummary(briefing), /operating loss of \$124,375\.55/);
 assert.equal(briefing.dataAvailability.cash, false);
 const derived = analyzeWorkbook(book(baseRows));
 assert.ok(Math.abs(derived.operatingIncome + 124375.5534055784) < 1e-6);
@@ -80,7 +81,7 @@ const generated = {
   ],
 };
 const guarded = applyEvidencePolicy(generated, body);
-assert.match(guarded.executiveSummary, /operating loss of \$124,376/);
+assert.match(guarded.executiveSummary, /operating loss of \$124,375\.55/);
 assert.ok(!guarded.executiveSummary.includes("Identified slow-moving"));
 assert.ok(guarded.actions.some(action => /operating loss/.test(action.title)));
 assert.equal(guarded.actions.filter(action => /inventory/.test(action.title)).length, 1);
@@ -220,6 +221,6 @@ if (process.env.INSIGHT_TEST_WORKBOOK) {
   assert.equal(actual.revenue, 1323658.157000458);
   assert.equal(actual.inventory, 1199495111.995949);
   assert.equal(actual.operatingIncome, -124375.5534055784);
-  assert.match(buildDeterministicExecutiveSummary(actual), /operating loss of \$124,376/);
+  assert.match(buildDeterministicExecutiveSummary(actual), /operating loss of \$124,375\.55/);
   console.log("PASS: Full uploaded 32-month, 240-SKU workbook produces the expected operating-loss signal.");
 }

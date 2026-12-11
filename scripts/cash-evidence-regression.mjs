@@ -552,3 +552,30 @@ assert.equal(euroBriefing.reportingCurrency, "EUR");
 assert.match(euroBriefing.kpiBreakdowns.margin.insight, /COGS of €40\.00/);
 assert.doesNotMatch(euroBriefing.kpiBreakdowns.margin.insight, /\$/);
 console.log("PASS: MTD zero revenue remains reported and the margin walk uses report currency");
+
+
+for (const [periods, priorRevenue, comparable] of [
+  [["Aug 2026", "Q3 2026"], 200, false],
+  [["Aug 2026", "Aug 2026"], 200, false],
+  [["Aug 2026", "Sep 2026"], "", false],
+  [["Aug 2026", "Sep 2026"], 200, true],
+]) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", ...periods], ["Revenue", priorRevenue, 100], ["COGS", 20, 25],
+    ["Operating Expenses", 25, 100], ["Operating Income", 155, -25],
+  ]), "P&L");
+  const briefing = analyzeWorkbook(workbook);
+  assert.equal(briefing.drivers.some(driver => driver.id === "opex-growth"), comparable);
+  assert.equal(briefing.alerts.some(alert => /Operating expenses increased/.test(alert)), comparable);
+  if (!comparable) assert.doesNotMatch(briefing.recommendation, /Operating expenses increased/);
+  assert.ok(briefing.drivers.some(driver => driver.id === "operating-loss"));
+}
+
+const euroLossReport = structuredClone(euroPnl);
+euroLossReport.Rows.Row.push(section("Expenses", 165, undefined, "130"));
+const euroLoss = buildQuickBooksBriefing(euroLossReport, eurBalance, "Fixture");
+const lossFinding = euroLoss.drivers.find(driver => driver.id === "operating-loss");
+assert.match(lossFinding.observation, /operating loss of €5\.00/);
+assert.deepEqual(lossFinding.evidence, ["Operating result: -€5.00"]);
+console.log("PASS: Rejected comparisons cannot drive Excel findings or recommendations, and EUR losses use EUR throughout");

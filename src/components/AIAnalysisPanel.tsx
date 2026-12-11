@@ -104,7 +104,7 @@ export default function AIAnalysisPanel({ enabled = true }: Props) {
       source: briefing.source,
       dataAvailability: briefing.dataAvailability,
       companyName: briefing.companyName,
-      financialSnapshot: {
+      financialSnapshot: { reportingCurrency: briefing.reportingCurrency,
         operatingIncome: briefing.operatingIncome,
         grossProfit: briefing.grossProfit,
         revenue: briefing.revenue,

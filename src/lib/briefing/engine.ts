@@ -520,7 +520,10 @@ function buildSustainedTrendDrivers(
     const inventoryHeaderIndex = findPeriodHeaderIndex(inventoryRows);
     const inventoryLabels = periodLabels(inventoryRows, inventoryHeaderIndex);
     const inventoryRow = findDataRow(inventoryRows, [/ending inventory/i, /^inventory$/i, /total inventory/i]);
-    if (inventoryRow && inventoryLabels.length >= 5) {
+    if (inventoryRow && inventoryLabels.length >= 5 && inventoryLabels.length <= labels.length &&
+      validatedExcelPeriods(inventoryRows, inventoryHeaderIndex, inventoryLabels) &&
+      inventoryLabels.every((label, index) => financialPeriod(label)?.start === financialPeriod(labels.at(index - inventoryLabels.length))?.start) &&
+      inventoryLabels.every((_, index) => reportedExcelCell(inventoryRow, index + 1) !== null)) {
       const inventoryTrend = safeTrend(rowValues(inventoryRow, inventoryLabels.length), inventoryLabels);
       const inventory = inventoryTrend.values.slice(-6);
       const alignedRevenue = revenueValues.slice(-inventory.length);
@@ -579,6 +582,17 @@ function buildSustainedTrendDrivers(
   return drivers;
 }
 
+function reportedExcelCell(row: unknown[] | null, column: number) {
+  const raw = row?.[column];
+  return reportedAmount(typeof raw === "string" ? raw.trim().replace(/^(-?\(?)[\$]/, "$1") : raw);
+}
+
+function validatedExcelPeriods(rows: unknown[][], headerIndex: number, labels: string[]) {
+  const columns = (rows[headerIndex] ?? []).slice(1).filter(cell => normalizeText(cell) && !/^total$/i.test(normalizeText(cell)));
+  return columns.length === labels.length && comparableFinancialPeriods(columns) &&
+    labels.every((label, index) => financialPeriod(label)?.start === financialPeriod(rows[headerIndex]?.[index + 1])?.start);
+}
+
 function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookForSeries: XLSX.WorkBook, cashPoints: NonNullable<ReturnType<typeof excelCashPoints>>): BriefingData {
   const headerIndex = findPeriodHeaderIndex(rows);
   const labels = periodLabels(rows, headerIndex);
@@ -602,7 +616,7 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
   const inventory = inventoryValues[currentIndex] ?? valueFromRow(inventoryRow || [], ["Inventory"]);
   const previousInventory = hasPreviousPeriod ? inventoryValues[previousIndex] ?? 0 : 0;
   const expense = expenseValues[currentIndex] ?? valueFromRow(expenseRow || [], ["Operating Expenses", "Total Operating Expenses", "Expenses"]);
-  const previousExpense = hasPreviousPeriod ? expenseValues[previousIndex] ?? 0 : 0;
+
   // Preserve a reported zero and a negative result. A missing final cell must
   // remain unknown rather than falling back to an earlier nonzero period.
   const numericCell = (value: unknown): number | undefined => {
@@ -617,41 +631,42 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
     index > 0 && normalizeText(cell) && !/^total$/i.test(normalizeText(cell)) ? [index] : []);
   const sourceColumnIsAligned = (index: number) => periodColumns[index] === index + 1 &&
     Boolean(financialPeriod(rows[headerIndex]?.[index + 1]));
-  const reportedCell = (row: unknown[] | null, column: number) => {
-    const raw = row?.[column];
-    return reportedAmount(typeof raw === "string" ? raw.trim().replace(/^(-?\(?)[\$]/, "$1") : raw);
-  };
   const netIncomeRows = rows.filter(row => /^(net income|net profit|net loss|net profit \/ loss)$/i.test(normalizeText(row[0])));
   const netIncomeAt = (column: number | undefined) => {
     if (column === undefined || netIncomeRows.length !== 1) return null;
-    return reportedCell(netIncomeRows[0], column);
+    return reportedExcelCell(netIncomeRows[0], column);
   };
   const currentColumnIsAligned = periodColumns.at(-1) === valueIndex && Boolean(financialPeriod(rows[headerIndex]?.[valueIndex]));
   const priorColumnIsAligned = hasPreviousPeriod && currentColumnIsAligned &&
     periodColumns.at(-2) === valueIndex - 1 && comparableFinancialPeriods(periodColumns.map(index => rows[headerIndex][index]));
-  const comparisonRevenue = priorColumnIsAligned ? reportedCell(revenueRow, valueIndex - 1) ?? undefined : undefined;
-  const snapshotRevenue = reportedCell(revenueRow, valueIndex);
+  const comparisonRevenue = priorColumnIsAligned ? reportedExcelCell(revenueRow, valueIndex - 1) ?? undefined : undefined;
+  const snapshotRevenue = reportedExcelCell(revenueRow, valueIndex);
   const grossAt = (column: number) => grossResult(
-    reportedCell(revenueRow, column), reportedCell(cogsRow, column), reportedCell(grossProfitRow, column),
+    reportedExcelCell(revenueRow, column), reportedExcelCell(cogsRow, column), reportedExcelCell(grossProfitRow, column),
   );
   const grossMargins = labels.map((_, index) => sourceColumnIsAligned(index) ? grossAt(index + 1).margin : null);
   const currentGross = labels.length === 0 || currentColumnIsAligned ? grossAt(valueIndex) : null;
   const previousMargin = priorColumnIsAligned ? grossMargins[currentIndex - 1] : null;
   const grossProfit = currentGross?.profit ?? undefined;
-  const suppliedExpense = reportedCell(expenseRow, valueIndex);
+  const suppliedExpense = reportedExcelCell(expenseRow, valueIndex);
+  const previousExpense = priorColumnIsAligned ? reportedExcelCell(expenseRow, valueIndex - 1) ?? NaN : NaN;
   const operatingIncome = operatingIncomeRow
     ? numericCell(operatingIncomeRow[valueIndex])
     : grossProfit !== undefined && suppliedExpense !== null ? grossProfit - suppliedExpense : undefined;
-  const revenueChange = changePercent(revenue, previousRevenue);
+  const revenueChange = changePercent(snapshotRevenue ?? NaN, comparisonRevenue ?? NaN);
   const margin = currentGross?.margin ?? Number.NaN;
   const marginChange = previousMargin != null && Number.isFinite(margin) ? margin - previousMargin : Number.NaN;
   const cashChange = previousCash === undefined ? Number.NaN : changePercent(cash, previousCash);
-  const inventoryChange = changePercent(inventory, previousInventory);
-  const expenseChange = changePercent(expense, previousExpense);
+  const inventoryChange = priorColumnIsAligned
+    ? changePercent(reportedExcelCell(inventoryRow, valueIndex) ?? NaN, reportedExcelCell(inventoryRow, valueIndex - 1) ?? NaN) : NaN;
+  const expenseChange = changePercent(suppliedExpense ?? NaN, previousExpense);
   const drivers = buildDrivers(revenue, previousRevenue, revenueChange, marginChange, cash, previousCash ?? Number.NaN, cashChange, inventory, previousInventory, inventoryChange, expense, previousExpense, expenseChange);
   const lossDriver = operatingLossDriver(operatingIncome, revenue);
   if (lossDriver) drivers.push(lossDriver);
-  const expenseSpike = detectExpenseSpikeRecovery(expenseValues);
+  const verifiedSeries = (row: unknown[] | null) => labels.map((_, index) => reportedExcelCell(row, index + 1) ?? NaN);
+  const verifiedExpenses = verifiedSeries(expenseRow);
+  const expenseSpike = priorColumnIsAligned && verifiedExpenses.every(Number.isFinite)
+    ? detectExpenseSpikeRecovery(verifiedExpenses) : null;
   if (expenseSpike) {
     const spikeStart = labels[expenseSpike.index] || `period ${expenseSpike.index + 1}`;
     const spikeEnd = labels[expenseSpike.index + expenseSpike.length - 1] || spikeStart;
@@ -669,7 +684,9 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
       managementQuestion: "What caused the expense spike, and was it a one-time cost or something that could recur?",
     });
   }
-  const sustainedDrivers = buildSustainedTrendDrivers(revenueValues, grossMargins, labels, workbookForSeries);
+  const verifiedRevenue = verifiedSeries(revenueRow);
+  const sustainedDrivers = priorColumnIsAligned && verifiedRevenue.every(Number.isFinite)
+    ? buildSustainedTrendDrivers(verifiedRevenue, grossMargins, labels, workbookForSeries) : [];
   const allDrivers = [...drivers, ...sustainedDrivers].sort((a, b) => b.impact - a.impact).slice(0, 8);
   const alerts = buildAlerts(revenueChange, cashChange, inventoryChange, expenseChange);
   const trend = safeTrend(revenueValues, labels);
@@ -688,7 +705,7 @@ function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookFor
     hasInventoryRow: Boolean(inventoryRow),
     inventory,
     inventoryChange,
-    operatingExpense: expense,
+    operatingExpense: suppliedExpense ?? undefined,
     grossProfit,
     reportedNetIncome: currentColumnIsAligned
       ? { current: netIncomeAt(valueIndex), previous: netIncomeAt(priorColumnIsAligned ? valueIndex - 1 : undefined) }
@@ -779,14 +796,15 @@ function detailRowsFromSheet(sheet: XLSX.WorkSheet, inventory = false): Array<{ 
     ? header.map((cell, index) => index > unitCostIndex && normalizeText(cell) ? index : -1).filter((index) => index >= 0)
     : [];
 
+  const comparable = validatedExcelPeriods(rows, headerIndex, labels);
   return rows
     .filter((row) => row.length >= 2)
     .map((row) => {
       const label = normalizeText(row[0]);
       if (unitCostIndex >= 0 && periodIndexes.length >= 2) {
-        const unitCost = toNumber(row[unitCostIndex]);
-        const currentQuantity = toNumber(row[periodIndexes[periodIndexes.length - 1]]);
-        const previousQuantity = toNumber(row[periodIndexes[periodIndexes.length - 2]]);
+        const unitCost = reportedExcelCell(row, unitCostIndex) ?? NaN;
+        const currentQuantity = reportedExcelCell(row, periodIndexes[periodIndexes.length - 1]) ?? NaN;
+        const previousQuantity = comparable ? reportedExcelCell(row, periodIndexes[periodIndexes.length - 2]) ?? NaN : NaN;
         return {
           label,
           current: unitCost * currentQuantity,
@@ -794,11 +812,10 @@ function detailRowsFromSheet(sheet: XLSX.WorkSheet, inventory = false): Array<{ 
         };
       }
 
-      const values = rowValues(row, labels.length);
       return {
         label,
-        current: values[values.length - 1] ?? 0,
-        previous: values.length > 1 ? values[values.length - 2] ?? 0 : 0,
+        current: reportedExcelCell(row, labels.length) ?? NaN,
+        previous: comparable ? reportedExcelCell(row, labels.length - 1) ?? NaN : NaN,
       };
     })
     .filter((row) => row.label && Number.isFinite(row.current) && row.current !== 0)
@@ -816,7 +833,7 @@ function inventoryDetailSeriesFromWorkbook(workbook: XLSX.WorkBook, primarySheet
 
     const headerIndex = findPeriodHeaderIndex(rows);
     const labels = periodLabels(rows, headerIndex);
-    if (labels.length < 2) continue;
+    if (!validatedExcelPeriods(rows, headerIndex, labels)) continue;
     const header = rows[headerIndex] || [];
     const unitCostIndex = header.findIndex((cell) => /unit.?cost|cost per unit|^unit price$/i.test(normalizeText(cell)));
     const periodIndexes = unitCostIndex >= 0
@@ -976,7 +993,7 @@ function detailedExcelAnalysis(workbook: XLSX.WorkBook, primarySheetName: string
       });
       relationships.push("Receivables detail provides a direct bridge between reported sales activity and the timing of cash collection.");
       addQuestion("Cash", `The largest receivable balances are ${balances.slice(0, 3).map((row) => `${row.label} (${formatCurrency(row.current)})`).join(", ")} — when are they expected to convert to cash, and which need collection action?`, sheetName, candidates.length);
-      for (const row of balances) details.push({ name: row.label, current: row.current, previous: row.previous, change: row.current - row.previous, percentChange: changePercent(row.current, row.previous), direction: row.current >= row.previous ? "up" : "down", impact: Math.abs(row.current - row.previous) });
+      for (const row of balances.filter(item => Number.isFinite(item.previous))) details.push({ name: row.label, current: row.current, previous: row.previous, change: row.current - row.previous, percentChange: changePercent(row.current, row.previous), direction: row.current >= row.previous ? "up" : "down", impact: Math.abs(row.current - row.previous) });
     }
 
     if (type === "inventory") {
@@ -991,7 +1008,7 @@ function detailedExcelAnalysis(workbook: XLSX.WorkBook, primarySheetName: string
         });
         relationships.push("Inventory detail can be compared with revenue growth to identify stock that may be building faster than demand.");
         addQuestion("Inventory", `The largest inventory balances are ${balances.slice(0, 3).map((row) => `${row.label} (${formatCurrency(row.current)})`).join(", ")} — are those items moving at the expected rate, and should purchasing slow for any of them?`, sheetName, candidates.length);
-        for (const row of balances) details.push({ name: row.label, current: row.current, previous: row.previous, change: row.current - row.previous, percentChange: changePercent(row.current, row.previous), direction: row.current >= row.previous ? "up" : "down", impact: Math.abs(row.current - row.previous) });
+        for (const row of balances.filter(item => Number.isFinite(item.previous))) details.push({ name: row.label, current: row.current, previous: row.previous, change: row.current - row.previous, percentChange: changePercent(row.current, row.previous), direction: row.current >= row.previous ? "up" : "down", impact: Math.abs(row.current - row.previous) });
       }
     }
   }
@@ -1029,9 +1046,9 @@ export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
     const inventoryLabels = periodLabels(inventoryRows, inventoryHeaderIndex);
     const inventoryRow = findDataRow(inventoryRows, [/ending inventory/i, /^inventory$/i, /total inventory/i]);
     if (inventoryRow && inventoryLabels.length >= 2) {
-      const values = rowValues(inventoryRow, inventoryLabels.length);
-      const current = values[values.length - 1] ?? 0;
-      const previous = values[values.length - 2] ?? 0;
+      const current = reportedExcelCell(inventoryRow, inventoryLabels.length) ?? NaN;
+      const previous = validatedExcelPeriods(inventoryRows, inventoryHeaderIndex, inventoryLabels)
+        ? reportedExcelCell(inventoryRow, inventoryLabels.length - 1) ?? NaN : NaN;
       inventoryOverride = { inventory: current, previousInventory: previous, inventoryChange: changePercent(current, previous) };
     }
   }
@@ -1051,9 +1068,9 @@ export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
     }
     const balanceInventoryRow = findDataRow(balanceRows, [/^inventory$/i, /total inventory/i, /inventory asset/i]);
     if (balanceInventoryRow && balanceLabels.length >= 2) {
-      const values = rowValues(balanceInventoryRow, balanceLabels.length);
-      const current = values[values.length - 1] ?? 0;
-      const previous = values[values.length - 2] ?? 0;
+      const current = reportedExcelCell(balanceInventoryRow, balanceLabels.length) ?? NaN;
+      const previous = validatedExcelPeriods(balanceRows, balanceHeaderIndex, balanceLabels)
+        ? reportedExcelCell(balanceInventoryRow, balanceLabels.length - 1) ?? NaN : NaN;
       balanceInventory = { inventory: current, previousInventory: previous, inventoryChange: changePercent(current, previous) };
     }
   }
@@ -1078,6 +1095,14 @@ export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
   const detailed = detailedExcelAnalysis(workbook, sheetName);
 
   const resolvedInventory = inventoryOverride ?? balanceInventory ?? inventoryDetailFallback ?? { inventory: base.inventory, previousInventory: base.previousInventory ?? base.inventory, inventoryChange: base.inventoryChange };
+  const inventoryPeriodRows = inventoryOverride && inventorySheet ? sheetRows(inventorySheet) : balanceInventory ? balanceRows : null;
+  const inventoryPeriods = inventoryPeriodRows ? periodLabels(inventoryPeriodRows, findPeriodHeaderIndex(inventoryPeriodRows)) : inventoryDetailSeries?.periods;
+  const pnlPeriods = base.periods.slice(-2);
+  const inventoryMatchesPnl = !inventoryPeriods || (pnlPeriods.length === 2 && pnlPeriods.every((label, index) => {
+    const pnlPeriod = financialPeriod(label);
+    const inventoryPeriod = financialPeriod(inventoryPeriods.slice(-2)[index]);
+    return pnlPeriod && inventoryPeriod && pnlPeriod.start === inventoryPeriod.start && pnlPeriod.end === inventoryPeriod.end;
+  }));
   const coreDriverIds = new Set(["opex-growth", "cash-pressure", "inventory-growth", "margin-pressure"]);
   const resolvedPreviousRevenue = Number.isFinite(base.revenueChange) && base.revenueChange !== -100
     ? base.revenue / (1 + base.revenueChange / 100)
@@ -1092,10 +1117,10 @@ export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
     base.cashChange,
     resolvedInventory.inventory,
     resolvedInventory.previousInventory,
-    resolvedInventory.inventoryChange,
+    inventoryMatchesPnl ? resolvedInventory.inventoryChange : NaN,
     base.operatingExpense ?? 0,
     base.previousOperatingExpense ?? 0,
-    changePercent(base.operatingExpense ?? 0, base.previousOperatingExpense ?? 0),
+    changePercent(base.operatingExpense ?? NaN, base.previousOperatingExpense ?? NaN),
   );
   const preservedBaseDrivers = base.drivers.filter((driver) => !coreDriverIds.has(driver.id));
   const allDrivers = [...resolvedCoreDrivers, ...preservedBaseDrivers, ...detailed.drivers]

@@ -9,11 +9,11 @@ import EmergingConstraintsCard from "./EmergingConstraintsCard";
 import BriefingCashFlow from "./BriefingCashFlow";
 import { formatCashEvidence } from "../lib/briefing/cash-evidence";
 import { cashDeclineQuestion, resolveSnapshotEvidence, verifyCashComparison, hasCurrentMarginEvidence, withVerifiedMarginEvidence, SNAPSHOT_EVIDENCE_VERSION } from "../lib/briefing/snapshot-evidence";
+import { comparableFinancialPeriods } from "../lib/briefing/periods";
 import { briefingGuidance } from "../lib/briefing/briefing-priorities";
 import {
   type BriefingData,
   demoData,
-  currency,
   formatPercentValue,
   analyzeWorkbook,
   buildDeterministicExecutiveSummary,
@@ -30,21 +30,16 @@ import {
 } from "../lib/company-scoped-cache";
 
 
-function displayChange(value: number, metricKey?: string, currentValue?: number): string {
-  if (!Number.isFinite(value)) {
-    if (metricKey === "inventory" && typeof currentValue === "number" && Number.isFinite(currentValue) && currentValue !== 0) {
-      return `${currentValue > 0 ? "+" : "−"}${currency.format(Math.abs(currentValue))}`;
-    }
-    return "—";
-  }
+function displayChange(value: number, metricKey?: string): string {
+  if (!Number.isFinite(value)) return "—";
   if (metricKey === "margin") {
     return `${value > 0 ? "+" : ""}${Number(value.toFixed(1))} pts`;
   }
   return `${value > 0 ? "+" : ""}${formatPercentValue(value)}`;
 }
 
-function formatTrendValue(metricKey: string, value: number): string {
-  return metricKey === "margin" ? `${value.toFixed(1)}%` : currency.format(value);
+function formatTrendValue(metricKey: string, value: number, reportingCurrency?: string): string {
+  return metricKey === "margin" ? `${value.toFixed(1)}%` : formatCashEvidence(value, reportingCurrency);
 }
 
 function KpiDrilldown({ breakdown, reportingCurrency }: {
@@ -67,7 +62,7 @@ function KpiDrilldown({ breakdown, reportingCurrency }: {
               const share = total > 0 ? Math.round((Math.max(0, row.current) / total) * 100) : 0;
               return (
                 <div key={row.label}>
-                  <div className="flex items-center justify-between gap-3 text-sm"><p className="font-medium text-slate-800">{row.label}</p><p className="font-semibold tabular-nums text-slate-900">{currency.format(row.current)}</p></div>
+                  <div className="flex items-center justify-between gap-3 text-sm"><p className="font-medium text-slate-800">{row.label}</p><p className="font-semibold tabular-nums text-slate-900">{walkMoney(row.current)}</p></div>
                   <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-blue-600" style={{ width: `${share}%` }} /></div>
                   <p className="mt-1 text-[10px] font-medium text-slate-400">{share}% of breakdown</p>
                 </div>
@@ -151,8 +146,10 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
   }, [activeMetricKey, data.trendSeries, data.trend, data.periods]);
 
   const legacyMargin = activeMetricKey === "margin" && !hasCurrentMarginEvidence(data);
-  const trendValues = legacyMargin ? [] : activeMetric.values || [];
-  const trendPeriods = activeMetric.periods || [];
+  const sourceTrendPeriods = activeMetric.periods || [];
+  const trendIsComparable = demoMode || sourceTrendPeriods.length < 2 || comparableFinancialPeriods(sourceTrendPeriods);
+  const trendValues = legacyMargin || !trendIsComparable ? [] : activeMetric.values || [];
+  const trendPeriods = trendIsComparable ? sourceTrendPeriods : [];
   const activeMetricDefinition = useMemo(() => {
     const metricsByKey = {
       revenue: { change: data.revenueChange, current: data.revenue },
@@ -220,6 +217,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
   const verifiedComparison = verifyCashComparison(data.cashComparison);
   const cashQuestion = cashDeclineQuestion(verifiedComparison);
   const deterministicManagementQuestions = useMemo(() => {
+    const money = (value: number) => formatCashEvidence(value, data.reportingCurrency);
     const questions: Array<{ category: string; question: string }> = [];
     const priorFromChange = (current: number, change: number): number | null => {
       if (!Number.isFinite(current) || !Number.isFinite(change) || change === -100) return null;
@@ -232,25 +230,25 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
       const delta = current - prior;
       const percentText = formatPercentValue(Math.abs(change));
       if (Math.abs(change) >= 100 || Math.abs(prior) < 1000) {
-        return `${delta >= 0 ? "up" : "down"} ${currency.format(Math.abs(delta))} (${percentText}) from ${currency.format(prior)}`;
+        return `${delta >= 0 ? "up" : "down"} ${money(Math.abs(delta))} (${percentText}) from ${money(prior)}`;
       }
       return `${delta >= 0 ? "up" : "down"} ${percentText}`;
     };
     if (snapshotEvidence.revenueChange !== null) {
       questions.push({
         category: "Revenue",
-        question: `Revenue is ${currency.format(data.revenue)} and moved ${changeDescription(data.revenue, data.revenueChange)} versus the prior period. What changed in customer volume, pricing, or mix to produce that movement?`,
+        question: `Revenue is ${money(data.revenue)} and moved ${changeDescription(data.revenue, data.revenueChange)} versus the prior period. What changed in customer volume, pricing, or mix to produce that movement?`,
       });
     }
     const currentExpense = data.operatingExpense ?? 0;
     const previousExpense = data.previousOperatingExpense ?? 0;
-    if (Number.isFinite(data.operatingExpense) && Number.isFinite(data.previousOperatingExpense) && (currentExpense !== 0 || previousExpense !== 0)) {
+    if (comparisonPeriod && Number.isFinite(data.operatingExpense) && Number.isFinite(data.previousOperatingExpense) && (currentExpense !== 0 || previousExpense !== 0)) {
       const delta = currentExpense - previousExpense;
       questions.push({
         category: "Expenses",
-        question: `Operating expenses moved from ${currency.format(previousExpense)} to ${currency.format(currentExpense)} (${delta >= 0 ? "+" : ""}${currency.format(delta)}). Which expense accounts make up that dollar movement, and which costs are recurring?`,
+        question: `Operating expenses moved from ${money(previousExpense)} to ${money(currentExpense)} (${delta >= 0 ? "+" : ""}${money(delta)}). Which expense accounts make up that change, and which costs are recurring?`,
       });
-    } else if (Number.isFinite(data.revenueChange)) {
+    } else if (snapshotEvidence.revenueChange !== null) {
       questions.push({
         category: "Expenses",
         question: "Which expense accounts are responsible for the largest change in operating costs, and which increases are recurring versus one-time?",
@@ -263,14 +261,14 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
         question: `Gross margin declined ${Math.abs(data.marginChange).toFixed(1)} percentage points. Was the movement driven by pricing, product mix, or direct-cost changes?`,
       });
     }
-    if (Number.isFinite(data.inventoryChange) && data.inventoryChange !== 0) {
+    if (comparisonPeriod && Number.isFinite(data.inventoryChange) && data.inventoryChange !== 0) {
       questions.push({
         category: "Inventory",
-        question: `Inventory is ${currency.format(data.inventory)} and moved ${changeDescription(data.inventory, data.inventoryChange)} versus the prior period. Is inventory moving in line with sales, and are any items becoming slow-moving?`,
+        question: `Inventory is ${money(data.inventory)} and moved ${changeDescription(data.inventory, data.inventoryChange)} versus the prior period. Is inventory moving in line with sales, and are any items becoming slow-moving?`,
       });
     }
     return questions.slice(0, 5);
-  }, [data.revenue, data.revenueChange, data.operatingExpense, data.previousOperatingExpense, data.cash, data.cashChange, data.marginChange, data.inventory, data.inventoryChange, cashQuestion, snapshotEvidence.revenueChange, snapshotEvidence.marginChange]);
+  }, [data.reportingCurrency, comparisonPeriod, data.revenue, data.revenueChange, data.operatingExpense, data.previousOperatingExpense, data.cash, data.cashChange, data.marginChange, data.inventory, data.inventoryChange, cashQuestion, snapshotEvidence.revenueChange, snapshotEvidence.marginChange]);
 
   const deterministicAnalysis = buildDeterministicExecutiveSummary(data);
   const demoTakeaway = "Inventory increased $32,000 (40.0%) versus a $12,000 (10.0%) revenue increase. Cash fell $16,000, from $58,000 to $42,000, while receivables grew by $15,000. These movements do not establish causation.";
@@ -604,6 +602,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
   const { netProfit, previousProfit } = snapshotEvidence;
   const revenueComparable = snapshotEvidence.revenueChange !== null;
   const marginComparable = snapshotEvidence.marginChange !== null;
+  const trendCurrency = activeMetricKey === "cash" ? data.cashComparison?.currency ?? data.reportingCurrency : data.reportingCurrency;
   const cashCurrency = cashComparison?.currency ?? verifiedCashFlow?.currency ?? data.reportingCurrency;
   const snapshot = [
     { key: "revenue", label: "Revenue", value: snapshotEvidence.revenue !== null ? money(snapshotEvidence.revenue) : "Unavailable",
@@ -815,20 +814,20 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
               ))}
             </div>
           <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-7" aria-labelledby="trend-heading">
-            <div className="flex items-start justify-between gap-4"><div><h3 id="trend-heading" tabIndex={-1} className="scroll-mt-6 text-sm font-semibold text-slate-900">{activeMetric.name} trend</h3><p className="mt-1 text-xs text-slate-500">Trailing {trendValues.length ? trendValues.length : "—"} periods</p></div><div className="text-right"><p className={`text-sm font-bold ${Number.isFinite(trendChange) ? trendChange >= 0 ? "text-emerald-600" : "text-red-600" : "text-slate-500"}`}>{displayChange(trendChange, activeMetricKey, activeMetricDefinition.current)}</p><p className="text-xs text-slate-400">latest trend</p></div></div>
+            <div className="flex items-start justify-between gap-4"><div><h3 id="trend-heading" tabIndex={-1} className="scroll-mt-6 text-sm font-semibold text-slate-900">{activeMetric.name} trend</h3><p className="mt-1 text-xs text-slate-500">Trailing {trendValues.length ? trendValues.length : "—"} periods</p></div><div className="text-right"><p className={`text-sm font-bold ${Number.isFinite(trendChange) ? trendChange >= 0 ? "text-emerald-600" : "text-red-600" : "text-slate-500"}`}>{displayChange(trendChange, activeMetricKey)}</p><p className="text-xs text-slate-400">latest trend</p></div></div>
             <div className="relative mt-5 h-60 overflow-hidden rounded-xl border border-slate-100 bg-slate-50/60">
               {trendPoints.length ? (
                 <>
                   <div className="pointer-events-none absolute left-2 top-2 bottom-8 flex flex-col justify-between text-[10px] font-medium text-slate-400">
-                    <span>{formatTrendValue(activeMetricKey, Math.max(...trendPoints.map((point) => point.value)))}</span>
-                    <span>{formatTrendValue(activeMetricKey, (Math.min(...trendPoints.map((point) => point.value)) + Math.max(...trendPoints.map((point) => point.value))) / 2)}</span>
-                    <span>{formatTrendValue(activeMetricKey, Math.min(...trendPoints.map((point) => point.value)))}</span>
+                    <span>{formatTrendValue(activeMetricKey, Math.max(...trendPoints.map((point) => point.value)), trendCurrency)}</span>
+                    <span>{formatTrendValue(activeMetricKey, (Math.min(...trendPoints.map((point) => point.value)) + Math.max(...trendPoints.map((point) => point.value))) / 2, trendCurrency)}</span>
+                    <span>{formatTrendValue(activeMetricKey, Math.min(...trendPoints.map((point) => point.value)), trendCurrency)}</span>
                   </div>
                   <div className="h-full pl-14">
                     <svg viewBox="0 0 720 220" className="h-full w-full" role="img" aria-label={`${activeMetric.name} trend over available periods`} preserveAspectRatio="none">
                       <line x1="18" y1="22" x2="702" y2="22" stroke="currentColor" className="text-slate-200" strokeWidth="1" /><line x1="18" y1="106" x2="702" y2="106" stroke="currentColor" className="text-slate-200" strokeWidth="1" /><line x1="18" y1="190" x2="702" y2="190" stroke="currentColor" className="text-slate-200" strokeWidth="1" />
                       {trendSegments.map((segment, segmentIndex) => <polyline key={`trend-segment-${segmentIndex}`} points={segment.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" stroke="currentColor" className={activeMetricKey === "cash" ? "text-emerald-600" : activeMetricKey === "inventory" ? "text-violet-600" : activeMetricKey === "margin" ? "text-indigo-600" : "text-blue-600"} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />)}
-                      {trendPoints.map((point) => <circle key={`${trendPeriods[point.index] || point.index}-${point.index}`} cx={point.x} cy={point.y} r="4" fill="currentColor" className={activeMetricKey === "cash" ? "text-emerald-600" : activeMetricKey === "inventory" ? "text-violet-600" : activeMetricKey === "margin" ? "text-indigo-600" : "text-blue-600"}><title>{`${trendPeriods[point.index] || "Period"}: ${formatTrendValue(activeMetricKey, point.value)}`}</title></circle>)}
+                      {trendPoints.map((point) => <circle key={`${trendPeriods[point.index] || point.index}-${point.index}`} cx={point.x} cy={point.y} r="4" fill="currentColor" className={activeMetricKey === "cash" ? "text-emerald-600" : activeMetricKey === "inventory" ? "text-violet-600" : activeMetricKey === "margin" ? "text-indigo-600" : "text-blue-600"}><title>{`${trendPeriods[point.index] || "Period"}: ${formatTrendValue(activeMetricKey, point.value, trendCurrency)}`}</title></circle>)}
                     </svg>
                   </div>
                 </>
@@ -848,7 +847,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
           </section>
 
           {mtd && <section className="mt-6 rounded-xl border border-blue-100 bg-blue-50/60 px-5 py-4" aria-label="Month to date">
-            <p className="text-sm font-semibold text-slate-800">{mtd.currentLabel} so far — revenue {currency.format(mtd.revenue.current)}, expenses {currency.format(mtd.operatingExpense.current)}, net income {currency.format(mtd.netIncome.current)}.</p>
+            <p className="text-sm font-semibold text-slate-800">{mtd.currentLabel} so far — revenue {money(mtd.revenue.current)}, expenses {money(mtd.operatingExpense.current)}, net income {money(mtd.netIncome.current)}.</p>
             {mtd.revenue.current === 0 && mtd.operatingExpense.current === 0 && mtd.netIncome.current === 0 && <p className="mt-1 text-xs text-slate-500">{new Date().getDate()} days in, nothing posted yet — {data.periods[data.periods.length - 1] || "the latest complete month"} is the latest complete month above.</p>}
           </section>}
 
