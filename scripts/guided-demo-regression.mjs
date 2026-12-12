@@ -100,3 +100,11 @@ const { buildWaterfall } = await import("../src/lib/briefing/waterfall.ts");
 assert.deepEqual(buildWaterfall(flow).map(step => step.value),
   [58000, 14000, -32000, -15000, 27000, -3000, -5000, -2000, 42000]);
 assert.equal(buildWaterfall({ ...flow, closing: 42001 }), null);
+
+const snapshot = component.indexOf('id="kpi-heading"');
+const trends = component.indexOf('id="snapshot-trends"');
+const chart = component.indexOf('id="trend-heading"');
+const attention = component.indexOf('id="attention-heading"');
+assert(snapshot >= 0 && snapshot < trends && trends < chart && chart < attention,
+  "KPI trends must open directly below the snapshot before attention cards.");
+assert(component.includes('aria-controls="snapshot-trends"'));

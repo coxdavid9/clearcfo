@@ -95,7 +95,7 @@ function KpiDrilldown({ breakdown, reportingCurrency }: {
 }
 export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }) {
   const fileRef = useRef<HTMLInputElement>(null);
-  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const trendsRef = useRef<HTMLDetailsElement>(null);
   const companyIdRef = useRef<string | null>(null);
   const [savedData, setData] = useState<BriefingData>(demoMode ? publicDemoBriefing : demoData);
   const data = useMemo(() => withVerifiedMarginEvidence(savedData), [savedData]);
@@ -671,8 +671,14 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
 
   function openDrilldown(key: "revenue" | "margin" | "cash") {
     setActiveMetricKey(key);
-    if (detailsRef.current) detailsRef.current.open = true;
-    requestAnimationFrame(() => document.getElementById("trend-heading")?.focus());
+    if (trendsRef.current) trendsRef.current.open = true;
+    requestAnimationFrame(() => {
+      const heading = document.getElementById("trend-heading");
+      heading?.focus({ preventScroll: true });
+      if (heading && heading.getBoundingClientRect().bottom + 280 > window.innerHeight) {
+        trendsRef.current?.scrollIntoView({ block: "start" });
+      }
+    });
   }
 
   if (!demoMode && billingLoading) {
@@ -753,7 +759,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
           ) : null}
           <section aria-labelledby="kpi-heading">
             <h3 id="kpi-heading" className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">Financial snapshot</h3>
-            <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+            <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-3">
               {snapshot.map(metric => (
                 <div key={metric.label} className={`flex min-w-0 flex-col rounded-xl border border-t-4 border-slate-200 p-3 shadow-sm sm:p-5 ${metric.key === "cash" ? "border-t-blue-600 bg-blue-50/70" : "border-t-blue-300 bg-white"}`}>
                   <p className="text-xs font-bold uppercase tracking-wide text-slate-700 sm:text-sm">{metric.label}</p>
@@ -761,12 +767,55 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
                   {metric.key === "cash" && metric.period && <p className="mt-1 text-xs text-slate-600">As of {metric.period}</p>}
                   {metric.delta && <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-700"><span className={`rounded px-1.5 py-0.5 font-semibold tabular-nums ${metric.delta.startsWith("-") ? "bg-rose-50 text-rose-800" : metric.delta.startsWith("+") ? "bg-blue-100 text-blue-900" : "bg-slate-100 text-slate-800"}`}>{metric.delta}</span><span>vs. {metric.key === "cash" ? metric.comparison : comparisonPeriod}</span></p>}
                   {metric.key === "margin" && (marginBaseline || zeroCogsNote) && <p className="mt-2 text-xs text-amber-800">Check how direct costs were recorded before comparing margins.</p>}
-                  {metric.key && <button type="button" onClick={() => openDrilldown(metric.key)} className="mt-auto min-h-10 self-start pt-2 text-left text-sm font-semibold text-blue-700 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-blue-600" aria-label={`View ${metric.label.toLowerCase()} trend`}>View trend <span aria-hidden="true">→</span></button>}
+                  {metric.key && <button type="button" aria-controls="snapshot-trends" onClick={() => openDrilldown(metric.key)} className="mt-auto min-h-10 self-start pt-2 text-left text-sm font-semibold text-blue-700 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-blue-600" aria-label={`View ${metric.label.toLowerCase()} trend`}>View trend <span aria-hidden="true">→</span></button>}
                 </div>
               ))}
             </div>
             {liveCashNote && <p className="mt-4 border-l-2 border-blue-600 pl-3 text-sm font-medium text-slate-700">{liveCashNote}</p>}
           </section>
+
+          <details id="snapshot-trends" ref={trendsRef} className="scroll-mt-28 mt-3 rounded-xl border border-slate-200 bg-white px-3 py-3 shadow-sm sm:px-5">
+            <summary className="cursor-pointer text-sm font-semibold text-blue-700 focus-visible:outline-blue-600">Financial trends</summary>
+            <div className="mt-3 flex flex-wrap gap-2" aria-label="Financial trends">
+              {(["revenue", "margin", "cash", "inventory"] as const).map((key, index) => (
+                <button key={key} type="button" aria-pressed={activeMetricKey === key} onClick={() => setActiveMetricKey(key)} className="min-h-10 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 aria-pressed:border-blue-700 aria-pressed:bg-blue-50 aria-pressed:text-blue-800">
+                  {["Revenue", "Gross margin", "Cash balance", "Inventory"][index]}
+                </button>
+              ))}
+            </div>
+          <section className="mt-3 min-w-0" aria-labelledby="trend-heading">
+            <div className="flex items-start justify-between gap-4"><div><h3 id="trend-heading" tabIndex={-1} className="scroll-mt-44 text-sm font-semibold text-slate-900">{activeMetric.name} trend</h3><p className="mt-1 text-xs text-slate-500">Trailing {trendValues.length ? trendValues.length : "—"} periods</p></div><div className="text-right"><p className={`text-sm font-bold ${Number.isFinite(trendChange) ? trendChange >= 0 ? "text-emerald-600" : "text-red-600" : "text-slate-500"}`}>{displayChange(trendChange, activeMetricKey)}</p><p className="text-xs text-slate-400">latest trend</p></div></div>
+            <div className="relative mt-3 h-60 overflow-hidden rounded-xl border border-slate-100 bg-slate-50/60">
+              {trendPoints.length ? (
+                <>
+                  <div className="pointer-events-none absolute left-2 top-2 bottom-8 flex flex-col justify-between text-[10px] font-medium text-slate-400">
+                    <span>{formatTrendValue(activeMetricKey, Math.max(...trendPoints.map((point) => point.value)), trendCurrency)}</span>
+                    <span>{formatTrendValue(activeMetricKey, (Math.min(...trendPoints.map((point) => point.value)) + Math.max(...trendPoints.map((point) => point.value))) / 2, trendCurrency)}</span>
+                    <span>{formatTrendValue(activeMetricKey, Math.min(...trendPoints.map((point) => point.value)), trendCurrency)}</span>
+                  </div>
+                  <div className="h-full pl-14">
+                    <svg viewBox="0 0 720 220" className="h-full w-full" role="img" aria-label={`${activeMetric.name} trend over available periods`} preserveAspectRatio="none">
+                      <line x1="18" y1="22" x2="702" y2="22" stroke="currentColor" className="text-slate-200" strokeWidth="1" /><line x1="18" y1="106" x2="702" y2="106" stroke="currentColor" className="text-slate-200" strokeWidth="1" /><line x1="18" y1="190" x2="702" y2="190" stroke="currentColor" className="text-slate-200" strokeWidth="1" />
+                      {trendSegments.map((segment, segmentIndex) => <polyline key={`trend-segment-${segmentIndex}`} points={segment.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" stroke="currentColor" className={activeMetricKey === "cash" ? "text-emerald-600" : activeMetricKey === "inventory" ? "text-violet-600" : activeMetricKey === "margin" ? "text-indigo-600" : "text-blue-600"} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />)}
+                      {trendPoints.map((point) => <circle key={`${trendPeriods[point.index] || point.index}-${point.index}`} cx={point.x} cy={point.y} r="4" fill="currentColor" className={activeMetricKey === "cash" ? "text-emerald-600" : activeMetricKey === "inventory" ? "text-violet-600" : activeMetricKey === "margin" ? "text-indigo-600" : "text-blue-600"}><title>{`${trendPeriods[point.index] || "Period"}: ${formatTrendValue(activeMetricKey, point.value, trendCurrency)}`}</title></circle>)}
+                    </svg>
+                  </div>
+                </>
+              ) : (
+                <div className="flex h-full items-center justify-center px-6 text-center">
+                  <p className="max-w-md text-sm leading-6 text-slate-500">{activeMetricKey === "revenue" || activeMetricKey === "margin" ? `No ${activeMetric.name} trend available — upload a P&L with one column per month.` : `No ${activeMetric.name} trend available — connect QuickBooks or upload a file with a balance sheet.`}</p>
+                </div>
+              )}
+            </div>
+            <div className="mt-2 grid grid-cols-4 text-[10px] font-medium text-slate-400">{trendLabelIndices.map((index) => <span key={`${trendPeriods[index] || index}-${index}`} className={index === trendLabelIndices[trendLabelIndices.length - 1] ? "text-right" : index === 0 ? "text-left" : "text-center"}>{trendPeriods[index] || (index === 0 ? "Prior" : "Current")}</span>)}</div>
+            {activeMetricKey === "margin" && snapshotEvidence.margin === null && (
+            <p className="mt-4 text-sm text-slate-600">Margin details are unavailable for the reporting period.</p>
+          )}
+            <KpiDrilldown reportingCurrency={data.reportingCurrency} breakdown={activeMetricKey === "margin" && snapshotEvidence.margin === null ? undefined : activeMetricKey === "cash" && data.source === "quickbooks" && data.kpiBreakdowns?.cash
+              ? { ...data.kpiBreakdowns.cash, insight: "Balances shown by reported account." }
+              : data.kpiBreakdowns?.[activeMetricKey]} />
+          </section>
+          </details>
 
           <div className="mt-7 grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-5">
             <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6" aria-labelledby="attention-heading">
@@ -806,48 +855,8 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
             </section>
           </div>
 
-          <details ref={detailsRef} className="mt-6 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
+          <details className="mt-6 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
             <summary className="cursor-pointer rounded text-lg font-bold text-slate-900 focus-visible:outline-2 focus-visible:outline-blue-600">Detailed financial analysis</summary>
-            <div className="mt-4 flex flex-wrap gap-2" aria-label="Financial trends">
-              {(["revenue", "margin", "cash", "inventory"] as const).map((key, index) => (
-                <button key={key} type="button" aria-pressed={activeMetricKey === key} onClick={() => setActiveMetricKey(key)} className="min-h-10 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 aria-pressed:border-blue-700 aria-pressed:bg-blue-50 aria-pressed:text-blue-800">
-                  {["Revenue", "Gross margin", "Cash balance", "Inventory"][index]}
-                </button>
-              ))}
-            </div>
-          <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-7" aria-labelledby="trend-heading">
-            <div className="flex items-start justify-between gap-4"><div><h3 id="trend-heading" tabIndex={-1} className="scroll-mt-6 text-sm font-semibold text-slate-900">{activeMetric.name} trend</h3><p className="mt-1 text-xs text-slate-500">Trailing {trendValues.length ? trendValues.length : "—"} periods</p></div><div className="text-right"><p className={`text-sm font-bold ${Number.isFinite(trendChange) ? trendChange >= 0 ? "text-emerald-600" : "text-red-600" : "text-slate-500"}`}>{displayChange(trendChange, activeMetricKey)}</p><p className="text-xs text-slate-400">latest trend</p></div></div>
-            <div className="relative mt-5 h-60 overflow-hidden rounded-xl border border-slate-100 bg-slate-50/60">
-              {trendPoints.length ? (
-                <>
-                  <div className="pointer-events-none absolute left-2 top-2 bottom-8 flex flex-col justify-between text-[10px] font-medium text-slate-400">
-                    <span>{formatTrendValue(activeMetricKey, Math.max(...trendPoints.map((point) => point.value)), trendCurrency)}</span>
-                    <span>{formatTrendValue(activeMetricKey, (Math.min(...trendPoints.map((point) => point.value)) + Math.max(...trendPoints.map((point) => point.value))) / 2, trendCurrency)}</span>
-                    <span>{formatTrendValue(activeMetricKey, Math.min(...trendPoints.map((point) => point.value)), trendCurrency)}</span>
-                  </div>
-                  <div className="h-full pl-14">
-                    <svg viewBox="0 0 720 220" className="h-full w-full" role="img" aria-label={`${activeMetric.name} trend over available periods`} preserveAspectRatio="none">
-                      <line x1="18" y1="22" x2="702" y2="22" stroke="currentColor" className="text-slate-200" strokeWidth="1" /><line x1="18" y1="106" x2="702" y2="106" stroke="currentColor" className="text-slate-200" strokeWidth="1" /><line x1="18" y1="190" x2="702" y2="190" stroke="currentColor" className="text-slate-200" strokeWidth="1" />
-                      {trendSegments.map((segment, segmentIndex) => <polyline key={`trend-segment-${segmentIndex}`} points={segment.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" stroke="currentColor" className={activeMetricKey === "cash" ? "text-emerald-600" : activeMetricKey === "inventory" ? "text-violet-600" : activeMetricKey === "margin" ? "text-indigo-600" : "text-blue-600"} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />)}
-                      {trendPoints.map((point) => <circle key={`${trendPeriods[point.index] || point.index}-${point.index}`} cx={point.x} cy={point.y} r="4" fill="currentColor" className={activeMetricKey === "cash" ? "text-emerald-600" : activeMetricKey === "inventory" ? "text-violet-600" : activeMetricKey === "margin" ? "text-indigo-600" : "text-blue-600"}><title>{`${trendPeriods[point.index] || "Period"}: ${formatTrendValue(activeMetricKey, point.value, trendCurrency)}`}</title></circle>)}
-                    </svg>
-                  </div>
-                </>
-              ) : (
-                <div className="flex h-full items-center justify-center px-6 text-center">
-                  <p className="max-w-md text-sm leading-6 text-slate-500">{activeMetricKey === "revenue" || activeMetricKey === "margin" ? `No ${activeMetric.name} trend available — upload a P&L with one column per month.` : `No ${activeMetric.name} trend available — connect QuickBooks or upload a file with a balance sheet.`}</p>
-                </div>
-              )}
-            </div>
-            <div className="mt-2 grid grid-cols-4 text-[10px] font-medium text-slate-400">{trendLabelIndices.map((index) => <span key={`${trendPeriods[index] || index}-${index}`} className={index === trendLabelIndices[trendLabelIndices.length - 1] ? "text-right" : index === 0 ? "text-left" : "text-center"}>{trendPeriods[index] || (index === 0 ? "Prior" : "Current")}</span>)}</div>
-            {activeMetricKey === "margin" && snapshotEvidence.margin === null && (
-            <p className="mt-4 text-sm text-slate-600">Margin details are unavailable for the reporting period.</p>
-          )}
-            <KpiDrilldown reportingCurrency={data.reportingCurrency} breakdown={activeMetricKey === "margin" && snapshotEvidence.margin === null ? undefined : activeMetricKey === "cash" && data.source === "quickbooks" && data.kpiBreakdowns?.cash
-              ? { ...data.kpiBreakdowns.cash, insight: "Balances shown by reported account." }
-              : data.kpiBreakdowns?.[activeMetricKey]} />
-          </section>
-
           {mtd && <section className="mt-6 rounded-xl border border-blue-100 bg-blue-50/60 px-5 py-4" aria-label="Month to date">
             <p className="text-sm font-semibold text-slate-800">{mtd.currentLabel} so far — revenue {money(mtd.revenue.current)}, expenses {money(mtd.operatingExpense.current)}, net income {money(mtd.netIncome.current)}.</p>
             {mtd.revenue.current === 0 && mtd.operatingExpense.current === 0 && mtd.netIncome.current === 0 && <p className="mt-1 text-xs text-slate-500">{new Date().getDate()} days in, nothing posted yet — {data.periods[data.periods.length - 1] || "the latest complete month"} is the latest complete month above.</p>}
