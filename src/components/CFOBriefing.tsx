@@ -130,8 +130,18 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
   };
   const marginBaseline = data.drivers.some((driver) => driver.id === "margin-baseline");
   const zeroCogsNote = data.drivers.some((driver) => driver.id === "account-classification-review");
-  const [activeMetricKey, setActiveMetricKey] = useState<"revenue" | "margin" | "cash" | "inventory">("revenue");
+  const snapshotEvidence = resolveSnapshotEvidence(data);
+  const profitAvailable = snapshotEvidence.netProfit != null && snapshotEvidence.previousProfit != null &&
+    !!snapshotEvidence.comparisonPeriod && !!snapshotEvidence.reportingPeriod;
+  const [activeMetricKey, setActiveMetricKey] = useState<"revenue" | "margin" | "profit" | "cash" | "inventory">("revenue");
   const activeMetric = useMemo(() => {
+    if (activeMetricKey === "profit") {
+      return {
+        name: "Net profit",
+        values: profitAvailable ? [snapshotEvidence.previousProfit, snapshotEvidence.netProfit] : [],
+        periods: profitAvailable ? data.periods.slice(-2) : [],
+      };
+    }
     const metricLabels: Record<string, string> = {
       revenue: "Revenue",
       margin: "Gross Margin",
@@ -144,7 +154,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
       values: [],
       periods: [],
     };
-  }, [activeMetricKey, data.trendSeries, data.trend, data.periods]);
+  }, [activeMetricKey, data.trendSeries, data.periods, profitAvailable, snapshotEvidence.previousProfit, snapshotEvidence.netProfit]);
 
   const legacyMargin = activeMetricKey === "margin" && !hasCurrentMarginEvidence(data);
   const sourceTrendPeriods = activeMetric.periods || [];
@@ -160,8 +170,9 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
     } as const;
     return metricsByKey[activeMetricKey as keyof typeof metricsByKey] || metricsByKey.revenue;
   }, [activeMetricKey, data.revenueChange, data.marginChange, data.cashChange, data.inventoryChange, data.revenue, data.grossMargin, data.cash, data.inventory]);
-  const snapshotEvidence = resolveSnapshotEvidence(data);
-  const trendChange = activeMetricKey === "margin" ? snapshotEvidence.marginChange ?? Number.NaN
+  const trendChange = activeMetricKey === "profit"
+    ? profitAvailable ? Number(snapshotEvidence.netProfit) - Number(snapshotEvidence.previousProfit) : Number.NaN
+    : activeMetricKey === "margin" ? snapshotEvidence.marginChange ?? Number.NaN
     : activeMetricKey === "revenue" ? snapshotEvidence.revenueChange ?? Number.NaN : activeMetricDefinition.change;
 
   const trendPoints = useMemo(() => {
@@ -211,7 +222,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
 
   const trendLabelIndices = useMemo(() => {
     const last = Math.max(0, trendPeriods.length - 1);
-    if (last === 0) return [0];
+    if (trendPeriods.length <= 6) return Array.from({ length: trendPeriods.length }, (_, i) => i);
     return Array.from(new Set([0, Math.round(last / 3), Math.round((last * 2) / 3), last]));
   }, [trendPeriods.length]);
   const { reportingPeriod, comparisonPeriod } = snapshotEvidence;
@@ -612,7 +623,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
       delta: revenueComparable && Number.isFinite(data.revenueChange) ? displayChange(data.revenueChange) : null },
     { key: "margin", label: "Gross margin", value: snapshotEvidence.margin !== null ? formatPercentValue(snapshotEvidence.margin) : "Unavailable",
       delta: marginComparable && Number.isFinite(data.marginChange) ? `${data.marginChange > 0 ? "+" : ""}${Number(data.marginChange.toFixed(1))} percentage points` : null },
-    { key: null, label: "Net profit", value: netProfit == null ? "Unavailable" : money(netProfit),
+    { key: profitAvailable ? "profit" : null, label: "Net profit", value: netProfit == null ? "Unavailable" : money(netProfit),
       delta: netProfit != null && previousProfit != null && comparisonPeriod ? money(netProfit - previousProfit, true) : null },
     { key: "cash", label: "Cash balance",
       value: cashPoint ? formatCashEvidence(cashPoint.value, cashCurrency) : "Unavailable",
@@ -670,7 +681,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
       ? `Net profit reached ${money(netProfit)} after ${comparisonPeriod} closed at ${money(previousProfit)}.` : null,
   ];
 
-  function openDrilldown(key: "revenue" | "margin" | "cash") {
+  function openDrilldown(key: "revenue" | "margin" | "profit" | "cash") {
     setActiveMetricKey(key);
     if (trendsRef.current) trendsRef.current.open = true;
     requestAnimationFrame(() => {
@@ -768,7 +779,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
                   {metric.key === "cash" && metric.period && <p className="mt-1 text-xs text-slate-600">As of {metric.period}</p>}
                   {metric.delta && <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-700"><span className={`rounded px-1.5 py-0.5 font-semibold tabular-nums ${metric.delta.startsWith("-") ? "bg-rose-50 text-rose-800" : metric.delta.startsWith("+") ? "bg-blue-100 text-blue-900" : "bg-slate-100 text-slate-800"}`}>{metric.delta}</span><span>vs. {metric.key === "cash" ? metric.comparison : comparisonPeriod}</span></p>}
                   {metric.key === "margin" && (marginBaseline || zeroCogsNote) && <p className="mt-2 text-xs text-amber-800">Check how direct costs were recorded before comparing margins.</p>}
-                  {metric.key && <button type="button" aria-controls="snapshot-trends" aria-pressed={trendsOpen && metric.key === activeMetricKey} onClick={() => openDrilldown(metric.key)} className="mt-auto min-h-10 self-start pt-2 text-left text-sm font-semibold text-blue-700 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-blue-600" aria-label={`View ${metric.label.toLowerCase()} trend`}>View trend <span aria-hidden="true">→</span></button>}
+                  {metric.key && <button type="button" aria-controls="snapshot-trends" aria-pressed={trendsOpen && metric.key === activeMetricKey} onClick={() => metric.key && openDrilldown(metric.key)} className="mt-auto min-h-10 self-start pt-2 text-left text-sm font-semibold text-blue-700 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-blue-600" aria-label={`View ${metric.label.toLowerCase()} trend`}>View trend <span aria-hidden="true">→</span></button>}
                 </div>
               ))}
             </div>
@@ -778,14 +789,14 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
           <details id="snapshot-trends" ref={trendsRef} onToggle={event => setTrendsOpen(event.currentTarget.open)} className="scroll-mt-28 mt-3 rounded-xl border border-slate-200 bg-white px-3 py-3 shadow-sm sm:px-5">
             <summary className="cursor-pointer text-sm font-semibold text-blue-700 focus-visible:outline-blue-600">Financial trends</summary>
             <div className="mt-3 flex flex-wrap gap-2" aria-label="Financial trends">
-              {(["revenue", "margin", "cash", "inventory"] as const).map((key, index) => (
+              {(["revenue", "margin", "profit", "cash", "inventory"] as const).map((key, index) => key === "profit" && !profitAvailable ? null : (
                 <button key={key} type="button" aria-pressed={activeMetricKey === key} onClick={() => setActiveMetricKey(key)} className="min-h-10 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 aria-pressed:border-blue-700 aria-pressed:bg-blue-50 aria-pressed:text-blue-800">
-                  {["Revenue", "Gross margin", "Cash balance", "Inventory"][index]}
+                  {["Revenue", "Gross margin", "Net profit", "Cash balance", "Inventory"][index]}
                 </button>
               ))}
             </div>
           <section className="mt-3 min-w-0" aria-labelledby="trend-heading">
-            <div className="flex items-start justify-between gap-4"><div><h3 id="trend-heading" tabIndex={-1} className="scroll-mt-44 text-sm font-semibold text-slate-900">{activeMetric.name} trend</h3><p className="mt-1 text-xs text-slate-500">Trailing {trendValues.length ? trendValues.length : "—"} periods</p></div><div className="text-right"><p className={`text-sm font-bold ${Number.isFinite(trendChange) ? trendChange >= 0 ? "text-emerald-600" : "text-red-600" : "text-slate-500"}`}>{displayChange(trendChange, activeMetricKey)}</p><p className="text-xs text-slate-400">latest trend</p></div></div>
+            <div className="flex items-start justify-between gap-4"><div><h3 id="trend-heading" tabIndex={-1} className="scroll-mt-44 text-sm font-semibold text-slate-900">{activeMetric.name} trend</h3><p className="mt-1 text-xs text-slate-500">Trailing {trendValues.length ? trendValues.length : "—"} periods</p></div><div className="text-right"><p className={`text-sm font-bold ${Number.isFinite(trendChange) ? trendChange >= 0 ? "text-emerald-600" : "text-red-600" : "text-slate-500"}`}>{activeMetricKey === "profit" && Number.isFinite(trendChange) ? money(trendChange, true) : displayChange(trendChange, activeMetricKey)}</p><p className="text-xs text-slate-400">latest trend</p></div></div>
             <div className="relative mt-3 h-60 overflow-hidden rounded-xl border border-slate-100 bg-slate-50/60">
               {trendPoints.length ? (
                 <>
@@ -804,15 +815,19 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
                 </>
               ) : (
                 <div className="flex h-full items-center justify-center px-6 text-center">
-                  <p className="max-w-md text-sm leading-6 text-slate-500">{activeMetricKey === "revenue" || activeMetricKey === "margin" ? `No ${activeMetric.name} trend available — upload a P&L with one column per month.` : `No ${activeMetric.name} trend available — connect QuickBooks or upload a file with a balance sheet.`}</p>
+                  <p className="max-w-md text-sm leading-6 text-slate-500">{activeMetricKey === "revenue" || activeMetricKey === "margin" || activeMetricKey === "profit" ? `No ${activeMetric.name} trend available — upload a P&L with one column per month.` : `No ${activeMetric.name} trend available — connect QuickBooks or upload a file with a balance sheet.`}</p>
                 </div>
               )}
             </div>
-            <div className="mt-2 grid grid-cols-4 text-[10px] font-medium text-slate-400">{trendLabelIndices.map((index) => <span key={`${trendPeriods[index] || index}-${index}`} className={index === trendLabelIndices[trendLabelIndices.length - 1] ? "text-right" : index === 0 ? "text-left" : "text-center"}>{trendPeriods[index] || (index === 0 ? "Prior" : "Current")}</span>)}</div>
+            <div className="ml-14 mt-2 flex justify-between gap-0.5 text-center text-[10px] font-medium text-slate-600" aria-label="Trend periods">
+              {trendLabelIndices.map(index => (
+                <span key={index} className="min-w-0 break-words">{trendPeriods[index]}</span>
+              ))}
+            </div>
             {activeMetricKey === "margin" && snapshotEvidence.margin === null && (
             <p className="mt-4 text-sm text-slate-600">Margin details are unavailable for the reporting period.</p>
           )}
-            <KpiDrilldown reportingCurrency={data.reportingCurrency} breakdown={activeMetricKey === "margin" && snapshotEvidence.margin === null ? undefined : activeMetricKey === "cash" && data.source === "quickbooks" && data.kpiBreakdowns?.cash
+            <KpiDrilldown reportingCurrency={data.reportingCurrency} breakdown={activeMetricKey === "profit" || (activeMetricKey === "margin" && snapshotEvidence.margin === null) ? undefined : activeMetricKey === "cash" && data.source === "quickbooks" && data.kpiBreakdowns?.cash
               ? { ...data.kpiBreakdowns.cash, insight: "Balances shown by reported account." }
               : data.kpiBreakdowns?.[activeMetricKey]} />
           </section>

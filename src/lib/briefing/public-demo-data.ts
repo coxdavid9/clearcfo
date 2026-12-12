@@ -95,15 +95,10 @@ export const publicDemoBriefing: BriefingData = {
     { category: "Margin", question: "Gross margin fell from 35.0% to 30.0%. Which products, prices or cost categories contributed to the change?" },
   ],
   relationships: [
-    "Inventory grew faster than revenue.",
     "Operations used $6,000 in cash despite $14,000 in net profit.",
   ],
   detailDrivers: [],
-  trendInsights: [
-    "September revenue exceeded August revenue by $12,000.",
-    "Cash declined in the latest reported period.",
-    "Gross margin declined from 35% to 30%.",
-  ],
+  trendInsights: [],
   trendSeries: [
     { name: "Revenue", values: [105000, 110000, 112000, 116000, 120000, 132000], periods: months },
     { name: "Gross Margin", values: [36, 36, 35, 35, 35, 30], periods: months },
