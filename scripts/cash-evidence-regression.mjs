@@ -206,7 +206,38 @@ for (const file of ["ClearCFO_Demo_Financials.xlsx", "ClearCFO_Multi_Period_Test
   assert.equal(result.verifiedCashFlow, undefined);
   if (workbook.Sheets["Cash Flow"]) {
     const rows = XLSX.utils.sheet_to_json(workbook.Sheets["Cash Flow"], { header: 1 }).slice(1);
-    assert.ok(rows.slice(1).some((row, index) => Math.abs(row[10] - rows[index][10] - row[9]) > 0.01));
+    const balances = XLSX.utils.sheet_to_json(workbook.Sheets["Balance Sheet"], { header: 1 }).slice(1);
+    const income = XLSX.utils.sheet_to_json(workbook.Sheets["Monthly P&L"], { header: 1 }).slice(1);
+    const cents = n => Math.round(n * 100);
+    const reconciles = row => cents(row[12] + row[9]) === cents(row[10]);
+    assert.equal(rows.length, 19);
+    assert.equal(balances.length, rows.length);
+    assert.equal(income.length, rows.length);
+    rows.forEach((row, index) => {
+      const b = balances[index], prior = balances[index - 1];
+      assert.deepEqual(row[0], b[0]);
+      assert.deepEqual(row[0], income[index][0]);
+      assert.equal(cents(row[1]), cents(income[index][23]));
+      assert.equal(cents(row[6]), cents(row[1] + row[2] + row[3] + row[4] + row[5] + row[11]));
+      assert.equal(cents(row[9]), cents(row[6] + row[7] + row[8]));
+      assert.ok(reconciles(row));
+      assert.equal(row[10], b[1]);
+      assert.equal(cents(b[5]), cents(b[1] + b[2] + b[3] + b[4] + b[14]));
+      assert.equal(cents(b[5]), cents(b[6] + b[7] + b[8] + b[10] + b[11]));
+      assert.equal(b[5], b[13]);
+      if (prior) {
+        assert.equal(row[12], prior[1]);
+        assert.equal(cents(b[14]), cents(prior[14] - row[7] - row[2]));
+        for (const [line, column, sign] of [[3,2,-1],[4,3,-1],[5,6,1],[11,7,1],[8,8,1]]) {
+          assert.equal(cents(row[line]), cents(sign * (b[column] - prior[column])));
+        }
+      }
+    });
+    // Negative fixture reproduces the original February 2025 mismatch.
+    const broken = [...rows[1]];
+    broken[9] = 5068.05;
+    broken[10] = 439050.13;
+    assert.equal(reconciles(broken), false);
   }
 }
 const workbook = XLSX.utils.book_new();

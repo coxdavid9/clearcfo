@@ -20,7 +20,7 @@ function CashWaterfall({ flow, steps }: { flow: VerifiedCashFlow; steps: NonNull
   const position = (value: number) => max === min ? 50 : 4 + 92 * (max - value) / (max - min);
   return (
     <>
-      <p className="mt-1 text-sm text-slate-600">{flow.start} to {flow.end} · QuickBooks · {flow.currency}{flow.basis ? ` · ${flow.basis} basis` : ""}</p>
+      <p className="mt-1 text-sm text-slate-600">{flow.start} to {flow.end} · {flow.source === "Fictional statement" ? "Fictional statement" : "QuickBooks"} · {flow.currency}{flow.basis ? ` · ${flow.basis} basis` : ""}</p>
       <figure className="mt-4">
         <div ref={chart} className="hidden overflow-x-auto rounded focus-visible:outline-blue-600 xl:block" tabIndex={0} role="region" aria-label="Cash waterfall" aria-describedby={overflows ? "cash-waterfall-scroll-hint" : undefined}>
           <dl className="grid pb-2 text-center text-xs tabular-nums" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(5.5rem, 1fr))` }}>

@@ -68,7 +68,7 @@ assert(pricing.includes("{days}-day free trial · No card required"), "Fine prin
 assert(page.includes("This is a sample CFO Briefing built on fictional data. Connect QuickBooks or upload an Excel file, and ClearCFO generates this briefing from your real numbers automatically at every sync."), "Missing requested explanation under title.");
 assert(hero.includes('href="/demo"') && hero.includes("See a sample briefing"), "Homepage hero must link to the actual sample briefing.");
 assert(page.includes("Questions? Ask about ClearCFO") && page.includes('href="/contact"'), "Contact CTA must be secondary and near bottom trial CTA.");
-const exactTakeaway = "Inventory increased $32,000 (40.0%) versus a $12,000 (10.0%) revenue increase. Cash fell $16,000, from $58,000 to $42,000, while receivables grew by $15,000. These movements do not establish causation.";
+const exactTakeaway = "September sales rose 10%, but gross profit fell $2,400. Inventory and unpaid invoices tied up $47,000, partly offset by a $27,000 increase in unpaid supplier bills. Check when those bills come due before placing the next order.";
 assert.equal(component.split(exactTakeaway).length - 1, 1, "The complete summary must appear exactly once, in the takeaway.");
 assert(component.includes("{demoMode ? demoTakeaway : deterministicAnalysis}"), "Demo takeaway must retain original paragraph.");
 assert(sampleSource.includes('observation: "Cash fell $16,000, from $58,000 to $42,000, while receivables grew by $15,000."'), "Attention card text must omit unsupported-causation line.");
@@ -77,7 +77,26 @@ assert(!component.includes("Inventory absorbed"), "The demo should describe bala
 for (const heading of ["Financial snapshot", "Needs your attention", "What’s going well", "Your next steps", "Detailed financial analysis"]) {
   assert(component.includes(heading), `Missing redesigned briefing section: ${heading}`);
 }
-assert.equal(data.reportedNetIncome, undefined, "Fictional operating income is not reported net profit.");
+const flow = data.verifiedCashFlow;
+const total = lines => lines.reduce((sum, line) => sum + line.value, 0);
+assert.equal(flow.source, "Fictional statement");
+assert.equal(data.snapshotEvidenceVersion, 1);
+assert.equal(data.reportedNetIncome.current, data.operatingIncome - 600);
+assert.equal(data.reportedNetIncome.previous, Math.round(previousGrossProfit) - data.previousOperatingExpense - 600);
+assert.deepEqual(flow.operatingDetails.map(line => line.value),
+  [data.reportedNetIncome.current, data.previousInventory - data.inventory, 46000 - 61000, 27000]);
+assert.deepEqual(flow.financingDetails.map(line => line.value), [-5000, -2000]);
+assert.deepEqual(flow.sections.map(line => line.value),
+  [total(flow.operatingDetails), -3000, total(flow.financingDetails)]);
+assert.equal(total(flow.sections), flow.movement);
+assert.equal(flow.opening, data.previousCash);
+assert.equal(flow.opening + flow.movement, data.cash);
+assert.equal(flow.closing, data.cash);
 assert(component.includes("Illustrative analysis based on fictional data. With QuickBooks connected or an Excel file uploaded, ClearCFO generates this from your numbers automatically."), "Demo analysis disclaimer must match exact replacement.");
 assert(!page.includes("Request a walkthrough") && !page.includes("Talk to ClearCFO about your business"), "Top contact CTA must be replaced with trial CTA, and contact demoted.");
 console.log("PASS: Demo trial conversion CTAs, real-layout copy, and one-time takeaway.");
+
+const { buildWaterfall } = await import("../src/lib/briefing/waterfall.ts");
+assert.deepEqual(buildWaterfall(flow).map(step => step.value),
+  [58000, 14000, -32000, -15000, 27000, -3000, -5000, -2000, 42000]);
+assert.equal(buildWaterfall({ ...flow, closing: 42001 }), null);

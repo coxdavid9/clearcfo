@@ -273,7 +273,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
   }, [data.reportingCurrency, comparisonPeriod, data.revenue, data.revenueChange, data.operatingExpense, data.previousOperatingExpense, data.cash, data.cashChange, data.marginChange, data.inventory, data.inventoryChange, data.source, data.inventoryMatchesPnl, cashQuestion, snapshotEvidence.revenueChange, snapshotEvidence.marginChange]);
 
   const deterministicAnalysis = buildDeterministicExecutiveSummary(data);
-  const demoTakeaway = "Inventory increased $32,000 (40.0%) versus a $12,000 (10.0%) revenue increase. Cash fell $16,000, from $58,000 to $42,000, while receivables grew by $15,000. These movements do not establish causation.";
+  const demoTakeaway = "September sales rose 10%, but gross profit fell $2,400. Inventory and unpaid invoices tied up $47,000, partly offset by a $27,000 increase in unpaid supplier bills. Check when those bills come due before placing the next order.";
 
 
   function formatSyncedAt(raw: string | null): string {
