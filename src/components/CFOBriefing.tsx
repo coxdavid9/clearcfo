@@ -95,6 +95,7 @@ function KpiDrilldown({ breakdown, reportingCurrency }: {
 }
 export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const [trendsOpen, setTrendsOpen] = useState(false);
   const trendsRef = useRef<HTMLDetailsElement>(null);
   const companyIdRef = useRef<string | null>(null);
   const [savedData, setData] = useState<BriefingData>(demoMode ? publicDemoBriefing : demoData);
@@ -761,20 +762,20 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
             <h3 id="kpi-heading" className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">Financial snapshot</h3>
             <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-3">
               {snapshot.map(metric => (
-                <div key={metric.label} className={`flex min-w-0 flex-col rounded-xl border border-t-4 border-slate-200 p-3 shadow-sm sm:p-5 ${metric.key === "cash" ? "border-t-blue-600 bg-blue-50/70" : "border-t-blue-300 bg-white"}`}>
+                <div key={metric.label} className={`flex min-w-0 flex-col rounded-xl border border-t-4 border-slate-200 p-3 shadow-sm sm:p-5 ${trendsOpen && metric.key === activeMetricKey ? "border-t-blue-600 bg-blue-50/70" : "border-t-blue-300 bg-white"}`}>
                   <p className="text-xs font-bold uppercase tracking-wide text-slate-700 sm:text-sm">{metric.label}</p>
                   <p className={`mt-2 break-words font-bold tracking-tight tabular-nums ${metric.value === "Unavailable" ? "text-base text-slate-600 sm:text-lg" : "text-xl text-slate-900 sm:text-2xl xl:text-3xl"}`}>{metric.value}</p>
                   {metric.key === "cash" && metric.period && <p className="mt-1 text-xs text-slate-600">As of {metric.period}</p>}
                   {metric.delta && <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-700"><span className={`rounded px-1.5 py-0.5 font-semibold tabular-nums ${metric.delta.startsWith("-") ? "bg-rose-50 text-rose-800" : metric.delta.startsWith("+") ? "bg-blue-100 text-blue-900" : "bg-slate-100 text-slate-800"}`}>{metric.delta}</span><span>vs. {metric.key === "cash" ? metric.comparison : comparisonPeriod}</span></p>}
                   {metric.key === "margin" && (marginBaseline || zeroCogsNote) && <p className="mt-2 text-xs text-amber-800">Check how direct costs were recorded before comparing margins.</p>}
-                  {metric.key && <button type="button" aria-controls="snapshot-trends" onClick={() => openDrilldown(metric.key)} className="mt-auto min-h-10 self-start pt-2 text-left text-sm font-semibold text-blue-700 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-blue-600" aria-label={`View ${metric.label.toLowerCase()} trend`}>View trend <span aria-hidden="true">→</span></button>}
+                  {metric.key && <button type="button" aria-controls="snapshot-trends" aria-pressed={trendsOpen && metric.key === activeMetricKey} onClick={() => openDrilldown(metric.key)} className="mt-auto min-h-10 self-start pt-2 text-left text-sm font-semibold text-blue-700 underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-blue-600" aria-label={`View ${metric.label.toLowerCase()} trend`}>View trend <span aria-hidden="true">→</span></button>}
                 </div>
               ))}
             </div>
             {liveCashNote && <p className="mt-4 border-l-2 border-blue-600 pl-3 text-sm font-medium text-slate-700">{liveCashNote}</p>}
           </section>
 
-          <details id="snapshot-trends" ref={trendsRef} className="scroll-mt-28 mt-3 rounded-xl border border-slate-200 bg-white px-3 py-3 shadow-sm sm:px-5">
+          <details id="snapshot-trends" ref={trendsRef} onToggle={event => setTrendsOpen(event.currentTarget.open)} className="scroll-mt-28 mt-3 rounded-xl border border-slate-200 bg-white px-3 py-3 shadow-sm sm:px-5">
             <summary className="cursor-pointer text-sm font-semibold text-blue-700 focus-visible:outline-blue-600">Financial trends</summary>
             <div className="mt-3 flex flex-wrap gap-2" aria-label="Financial trends">
               {(["revenue", "margin", "cash", "inventory"] as const).map((key, index) => (
