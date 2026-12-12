@@ -108,3 +108,6 @@ const attention = component.indexOf('id="attention-heading"');
 assert(snapshot >= 0 && snapshot < trends && trends < chart && chart < attention,
   "KPI trends must open directly below the snapshot before attention cards.");
 assert(component.includes('aria-controls="snapshot-trends"'));
+assert(component.includes('trendsOpen && metric.key === activeMetricKey ? "border-t-blue-600'),
+  "The blue snapshot card must match the visible chart.");
+assert(component.includes('aria-pressed={trendsOpen && metric.key === activeMetricKey}'));
