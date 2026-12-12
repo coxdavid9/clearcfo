@@ -111,3 +111,9 @@ assert(component.includes('aria-controls="snapshot-trends"'));
 assert(component.includes('trendsOpen && metric.key === activeMetricKey ? "border-t-blue-600'),
   "The blue snapshot card must match the visible chart.");
 assert(component.includes('aria-pressed={trendsOpen && metric.key === activeMetricKey}'));
+assert.deepEqual(data.periods.slice(-2), ["Aug 2026", "Sep 2026"]);
+assert.equal(data.reportedNetIncome.current - data.reportedNetIncome.previous, -4400);
+assert.deepEqual([...data.trendInsights, ...data.relationships],
+  ["Operations used $6,000 in cash despite $14,000 in net profit."]);
+assert(component.includes('key: profitAvailable ? "profit" : null'));
+assert(component.includes('trendPeriods.length <= 6'));
