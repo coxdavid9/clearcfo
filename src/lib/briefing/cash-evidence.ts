@@ -6,7 +6,7 @@ export type CashComparison = {
 
 export type CashFlowLine = { label: string; value: number; sourceId?: string };
 export type VerifiedCashFlow = {
-  source: "QuickBooks CashFlow";
+  source: "QuickBooks CashFlow" | "Fictional statement";
   start: string;
   end: string;
   currency: string;

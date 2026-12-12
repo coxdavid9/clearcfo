@@ -19,6 +19,30 @@ export const publicDemoBriefing: BriefingData = {
   operatingExpense: 25000,
   previousOperatingExpense: 23000,
   operatingIncome: 14600,
+  snapshotEvidenceVersion: 1,
+  reportingCurrency: "USD",
+  // Interest expense of $600 in both periods is separate from loan principal.
+  reportedNetIncome: { current: 14000, previous: 18400 },
+  verifiedCashFlow: {
+    source: "Fictional statement",
+    start: "2026-09-01", end: "2026-09-30", currency: "USD", basis: "Accrual",
+    opening: 58000, closing: 42000, movement: -16000,
+    sections: [
+      { label: "Net cash from operations", value: -6000 },
+      { label: "Net cash from investing", value: -3000 },
+      { label: "Net cash from financing", value: -7000 },
+    ],
+    operatingDetails: [
+      { label: "Net income", value: 14000 },
+      { label: "Increase in inventory", value: -32000 },
+      { label: "Increase in receivables", value: -15000 },
+      { label: "Increase in payables", value: 27000 },
+    ],
+    financingDetails: [
+      { label: "Owner draws", value: -5000 },
+      { label: "Loan principal", value: -2000 },
+    ],
+  },
   cash: 42000,
   previousCash: 58000,
   cashChange: (42000 - 58000) / 58000 * 100,
@@ -54,7 +78,7 @@ export const publicDemoBriefing: BriefingData = {
       observation: "Cash fell $16,000, from $58,000 to $42,000, while receivables grew by $15,000.",
       evidence: ["Cash: $58,000 → $42,000", "Receivables: $46,000 → $61,000"],
       impact: 0, confidence: 0.95,
-      managementQuestion: "What do the receivables aging and cash-flow statement reveal about the timing?",
+      managementQuestion: "Which invoices are due before the next supplier payments?",
     },
     {
       id: "margin-narrowing", category: "Margin", severity: "Medium", direction: "down",
@@ -67,12 +91,12 @@ export const publicDemoBriefing: BriefingData = {
   ],
   managementQuestions: [
     { category: "Inventory", question: "Inventory increased $32,000 while sales increased $12,000. What does the stock-aging report and purchasing schedule show?" },
-    { category: "Cash", question: "Cash fell by $16,000 while receivables increased by $15,000. What changed in collections, payments, and owner distributions?" },
+    { category: "Cash", question: "Cash fell by $16,000 while receivables increased by $15,000. Which upcoming supplier payments depend on collecting those invoices?" },
     { category: "Margin", question: "Gross margin fell from 35.0% to 30.0%. Which products, prices or cost categories contributed to the change?" },
   ],
   relationships: [
     "Inventory grew faster than revenue.",
-    "Revenue rose while cash declined; no cause is established from monthly totals.",
+    "Operations used $6,000 in cash despite $14,000 in net profit.",
   ],
   detailDrivers: [],
   trendInsights: [
@@ -88,7 +112,7 @@ export const publicDemoBriefing: BriefingData = {
   ],
   unknowns: [
     "We do not have inventory aging or item-level sales history.",
-    "We do not have a cash-flow statement to explain the decline.",
+    "Invoice due dates and supplier payment schedules are unavailable.",
     "We do not have product-level pricing and cost mix.",
   ],
   dataAvailability: { cash: true, inventory: true },
@@ -113,7 +137,7 @@ export const publicDemoBriefing: BriefingData = {
     cash: {
       title: "Cash at period end (illustrative)", periodLabel: "September 2026", variant: "walk",
       rows: [{ label: "Month-end cash balance", previous: 58000, current: 42000 }],
-      insight: "A $16,000 change in cash is observable; the cash-flow statement is needed to explain its drivers.",
+      insight: "Cash fell $16,000. The $2,000 principal payment reduced debt, while $600 of interest reduced profit.",
     },
     inventory: {
       title: "Inventory composition (illustrative)", periodLabel: "September 2026", variant: "bars",
