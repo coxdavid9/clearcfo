@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
-import ts from 'typescript';
+import { stripTypeScriptTypes } from 'node:module';
 
-const code = ts.transpileModule(
+const code = stripTypeScriptTypes(
   readFileSync(new URL('../src/app/api/clear-roots-contact/route.ts', import.meta.url), 'utf8'),
-  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
-).outputText;
+).replace(/^import .*;$/m, 'const {authRateLimit,checkRateLimit}=require();')
+ .replace(/export (const|async function|function)/g, '$1') + '\nObject.assign(exports,{OPTIONS,POST});';
 const origin = 'https://www.clearrootsbookkeeping.com';
 const id = '9d9bf21d-bd2a-4cc2-8c1c-1a451abc6e99';
 const valid = { id, name: 'Test', email: 'test@example.com', message: 'Test inquiry' };
