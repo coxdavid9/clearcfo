@@ -21,7 +21,7 @@
     "test:insight-evidence": "node scripts/insight-evidence-regression.mjs",
     "test:financial-cache": "node --experimental-strip-types scripts/financial-cache-regression.mjs",
     "test:tenant-isolation": "node --experimental-strip-types scripts/analysis-company-isolation-regression.mjs",
-    "test:demo": "node --experimental-strip-types scripts/guided-demo-regression.mjs",
+    "test:demo": "node --experimental-strip-types scripts/guided-demo-regression.mjs && node --experimental-strip-types scripts/homepage-preview-regression.mjs",
     "test:quiz": "node --experimental-strip-types scripts/quiz-regression.mjs"
   },
   "dependencies": {
