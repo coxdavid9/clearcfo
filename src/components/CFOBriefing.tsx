@@ -833,7 +833,8 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
           </section>
           </details>
 
-          <div className="mt-7 grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-5">
+          <div className="mt-7 space-y-4 lg:space-y-5">
+            <BriefingCashFlow flow={verifiedCashFlow} comparison={cashComparison} />
             <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6" aria-labelledby="attention-heading">
               <h3 id="attention-heading" className="text-lg font-bold text-slate-900">Needs your attention</h3>
               {attentionCandidates.length > 0 ? (
@@ -853,7 +854,6 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
                 </div>
               ) : <p className="mt-3 text-sm text-slate-600">No material issues were flagged in the available data.</p>}
             </section>
-            <BriefingCashFlow flow={verifiedCashFlow} comparison={cashComparison} />
           </div>
 
           <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-5">

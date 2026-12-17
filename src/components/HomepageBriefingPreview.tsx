@@ -53,7 +53,8 @@ export default function HomepageBriefingPreview() {
             </div>
           ))}
         </div>
-        <div className="mt-5 grid items-start gap-4 xl:grid-cols-[0.85fr_1.15fr]">
+        <div className="mt-5 space-y-4">
+          <BriefingCashFlow flow={homepageCashFlow} comparison={null} />
           <section aria-labelledby="homepage-attention-heading" className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
             <h3 id="homepage-attention-heading" className="text-lg font-bold text-slate-900">Needs your attention</h3>
             <div className="mt-4 space-y-3">
@@ -66,7 +67,6 @@ export default function HomepageBriefingPreview() {
               ))}
             </div>
           </section>
-          <BriefingCashFlow flow={homepageCashFlow} comparison={null} />
         </div>
         <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-xs leading-5 text-slate-500">Illustrative figures for a fictional business.</p>

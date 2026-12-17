@@ -9,8 +9,8 @@ function CashWaterfall({ flow, steps }: { flow: VerifiedCashFlow; steps: NonNull
     <>
       <p className="mt-1 text-sm text-slate-600">{flow.start} to {flow.end} · {flow.source === "Fictional statement" ? "Fictional statement" : "QuickBooks"} · {flow.currency}{flow.basis ? ` · ${flow.basis} basis` : ""}</p>
       <figure className="mt-4">
-        <div className="hidden xl:block" role="region" aria-label="Cash waterfall">
-          <div aria-hidden="true" className="grid pb-2 text-center text-xs tabular-nums" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
+        <div className="hidden lg:block" role="region" aria-label="Cash waterfall">
+          <dl className="grid pb-2 text-center text-xs tabular-nums" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
             {steps.map((step, index) => {
               const start = position(step.start);
               const end = position(step.end);
@@ -18,30 +18,22 @@ function CashWaterfall({ flow, steps }: { flow: VerifiedCashFlow; steps: NonNull
               const color = step.total ? "bg-slate-900" : step.value < 0 ? "bg-rose-700" : "bg-blue-600";
               return (
                 <div key={index} className="min-w-0">
-                    <div aria-hidden="true" className="relative h-40 bg-slate-50">
+                  <dt>
+                    <div aria-hidden="true" className="relative h-56 bg-slate-50">
                       <div className="absolute inset-x-0 border-t border-slate-300" style={{ top: `${position(0)}%` }} />
                       {incoming !== null && <div className="absolute left-0 w-1/4 border-t border-dashed border-slate-500" style={{ top: `${incoming}%` }} />}
                       {index < steps.length - 1 && <div className="absolute right-0 w-1/4 border-t border-dashed border-slate-500" style={{ top: `${end}%` }} />}
                       <div className={`absolute left-1/4 w-1/2 ${color}`} style={{ top: `${Math.min(start, end)}%`, height: `${Math.abs(end - start)}%`, minHeight: 2 }} />
                     </div>
-                    <span className="mx-auto mt-2 flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 font-semibold text-slate-700">{index + 1}</span>
+                    <span className="mt-3 block break-words px-1 text-sm leading-5 text-slate-700">{step.label}</span>
+                  </dt>
+                  <dd className="mt-1 break-words px-1 font-semibold text-slate-900">{formatCashEvidence(step.value, flow.currency, !step.total)}</dd>
                 </div>
               );
             })}
-          </div>
-          <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 text-xs tabular-nums">
-            {steps.map((step, index) => (
-              <div key={index} className="min-w-0">
-                <dt className="flex items-start gap-2 leading-6 text-slate-700">
-                  <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 font-semibold">{index + 1}</span>
-                  <span className="min-w-0 break-words">{step.label}</span>
-                </dt>
-                <dd className="ml-8 break-words font-semibold leading-5 text-slate-900">{formatCashEvidence(step.value, flow.currency, !step.total)}</dd>
-              </div>
-            ))}
           </dl>
         </div>
-        <dl className="text-sm tabular-nums xl:hidden">
+        <dl className="text-sm tabular-nums lg:hidden">
           {steps.map((step, index) => (
             <div key={index} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-slate-100 py-2">
               <dt className="text-slate-700">{step.label}</dt>
