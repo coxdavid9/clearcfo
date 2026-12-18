@@ -136,6 +136,12 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
   const [activeMetricKey, setActiveMetricKey] = useState<"revenue" | "margin" | "profit" | "cash" | "inventory">("revenue");
   const activeMetric = useMemo(() => {
     if (activeMetricKey === "profit") {
+      // Only the public fixture has a fully reconciled six-month income history.
+      // Preserve the source-backed current/prior comparison for customer data.
+      if (demoMode && profitAvailable) {
+        const series = data.trendSeries.find((series) => series.name === "Net profit");
+        if (series) return series;
+      }
       return {
         name: "Net profit",
         values: profitAvailable ? [snapshotEvidence.previousProfit, snapshotEvidence.netProfit] : [],
@@ -154,7 +160,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
       values: [],
       periods: [],
     };
-  }, [activeMetricKey, data.trendSeries, data.periods, profitAvailable, snapshotEvidence.previousProfit, snapshotEvidence.netProfit]);
+  }, [activeMetricKey, demoMode, data.trendSeries, data.periods, profitAvailable, snapshotEvidence.previousProfit, snapshotEvidence.netProfit]);
 
   const legacyMargin = activeMetricKey === "margin" && !hasCurrentMarginEvidence(data);
   const sourceTrendPeriods = activeMetric.periods || [];

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { publicDemoBriefing as data } from "../src/lib/briefing/public-demo-data.ts";
+import { publicDemoBriefing as data, publicDemoIncomeStatements } from "../src/lib/briefing/public-demo-data.ts";
 
 const previousRevenue = data.revenue / (1 + data.revenueChange / 100);
 const previousMargin = data.grossMargin - data.marginChange;
@@ -16,14 +16,36 @@ assert.equal(data.inventoryChange, 40);
 assert.equal(data.drivers.length, 3);
 assert.equal(data.source, "demo");
 assert.equal(data.companyName.includes("fictional"), true);
-assert.equal(data.trendSeries.length, 4);
+assert.equal(data.trendSeries.length, 5);
+const expectedPeriods = ["Apr 2026", "May 2026", "Jun 2026", "Jul 2026", "Aug 2026", "Sep 2026"];
+assert.deepEqual(data.periods, expectedPeriods);
 
-for (const [name, value] of [["Revenue", data.revenue], ["Gross Margin", data.grossMargin], ["Cash Position", data.cash], ["Inventory", data.inventory]]) {
+for (const [name, value] of [["Revenue", data.revenue], ["Gross Margin", data.grossMargin], ["Net profit", data.reportedNetIncome.current], ["Cash Position", data.cash], ["Inventory", data.inventory]]) {
   const series = data.trendSeries.find(s => s.name === name);
   assert.ok(series, `Missing real briefing KPI series: ${name}`);
   assert.equal(series.values.at(-1), value, `Latest KPI disagrees with its trend: ${name}`);
-  assert.equal(series.periods.at(-1), "Sep 2026");
+  assert.deepEqual(series.periods, expectedPeriods, `Mismatched reporting periods: ${name}`);
+  assert.equal(series.values.length, expectedPeriods.length, `Missing chart points: ${name}`);
+  assert.ok(series.values.every(Number.isFinite), `Nonfinite chart point: ${name}`);
 }
+const profit = data.trendSeries.find(series => series.name === "Net profit");
+const revenue = data.trendSeries.find(series => series.name === "Revenue");
+const margin = data.trendSeries.find(series => series.name === "Gross Margin");
+assert.deepEqual(publicDemoIncomeStatements.map(row => row.period), expectedPeriods);
+assert.deepEqual(revenue.values, [105000, 110000, 112000, 116000, 120000, 132000]);
+assert.deepEqual(margin.values, [36, 36, 35, 35, 35, 30]);
+assert.deepEqual(profit.values, [16700, 17500, 16600, 17500, 18400, 14000]);
+for (const [index, row] of publicDemoIncomeStatements.entries()) {
+  assert.equal(row.revenue, revenue.values[index]);
+  assert.equal(row.cogs, row.revenue - row.revenue * margin.values[index] / 100);
+  assert.equal(profit.values[index], row.revenue - row.cogs - row.operatingExpense - row.interest);
+}
+assert.equal(profit.values.at(-2), data.reportedNetIncome.previous);
+assert.equal(profit.values.at(-1), data.reportedNetIncome.current);
+assert.equal(publicDemoIncomeStatements.at(-2).operatingExpense, data.previousOperatingExpense);
+assert.equal(publicDemoIncomeStatements.at(-1).operatingExpense, data.operatingExpense);
+assert.deepEqual(data.trendSeries.find(series => series.name === "Cash Position").values,
+  [66000, 62000, 60000, 59000, 58000, 42000]);
 for (const key of ["revenue", "inventory"]) {
   const breakdown = data.kpiBreakdowns?.[key];
   assert.ok(breakdown, `Missing ${key} breakdown`);
@@ -117,3 +139,8 @@ assert.deepEqual([...data.trendInsights, ...data.relationships],
   ["Operations used $6,000 in cash despite $14,000 in net profit."]);
 assert(component.includes('key: profitAvailable ? "profit" : null'));
 assert(component.includes('trendPeriods.length <= 6'));
+
+assert.match(component, /if \(demoMode && profitAvailable\) \{\s*const series = data\.trendSeries\.find\(\(series\) => series\.name === "Net profit"\);\s*if \(series\) return series;/,
+  "Public demo must select the reconciled historical profit series.");
+assert.match(component, /values: profitAvailable \? \[snapshotEvidence\.previousProfit, snapshotEvidence\.netProfit\] : \[\],\s*periods: profitAvailable \? data\.periods\.slice\(-2\) : \[\]/,
+  "Customer net profit must keep its source-backed two-period fallback.");

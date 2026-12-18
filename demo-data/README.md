@@ -4,7 +4,19 @@
 
 The public demo uses `src/lib/briefing/public-demo-data.ts` independently of the Summit workbooks. The following fictional September 2026 transactions extend the existing August and September balances in USD.
 
-- August gross profit of $42,000 less $23,000 operating expenses and $600 interest gives $18,400 net profit. September gross profit of $39,600 less $25,000 operating expenses and $600 interest gives $14,000 net profit. Assume no other income, taxes or noncash adjustments.
+All four headline trends cover April–September 2026. The six fictional income statements use the existing revenue and gross-margin figures and illustrative operating expenses and interest; no other income, taxes or noncash adjustments are assumed. Net profit is derived from revenue less COGS, operating expenses and interest.
+
+| Period | Revenue | COGS | Operating expenses | Interest | Net profit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Apr 2026 | $105,000 | $67,200 | $20,500 | $600 | $16,700 |
+| May 2026 | $110,000 | $70,400 | $21,500 | $600 | $17,500 |
+| Jun 2026 | $112,000 | $72,800 | $22,000 | $600 | $16,600 |
+| Jul 2026 | $116,000 | $75,400 | $22,500 | $600 | $17,500 |
+| Aug 2026 | $120,000 | $78,000 | $23,000 | $600 | $18,400 |
+| Sep 2026 | $132,000 | $92,400 | $25,000 | $600 | $14,000 |
+
+August and September profit and the September cash-flow statement are unchanged. Earlier cash balances are existing illustrative trend points, not reconstructed cash flows.
+
 - Inventory rose from $80,000 to $112,000 and receivables rose from $46,000 to $61,000. Trade payables rose from $35,000 to $62,000. All three changes arose from ordinary trading. Operating cash was $14,000 − $32,000 − $15,000 + $27,000 = −$6,000.
 - A $3,000 equipment purchase paid in cash at month-end accounts for investing. A $5,000 owner withdrawal and $2,000 loan principal payment account for financing. Interest is already in earnings.
 - Opening cash of $58,000 less $6,000, $3,000 and $7,000 leaves $42,000. No missing balance is classified by inference.
