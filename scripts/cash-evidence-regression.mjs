@@ -649,3 +649,53 @@ for (const [expense, reportedOperatingIncome, expectedIncome] of [
   assert.equal(briefing.drivers.some(driver => driver.id === "operating-loss"), expectedIncome < 0);
 }
 console.log("PASS: Excel inventory questions require aligned sales periods and QuickBooks operating losses require reported evidence");
+
+const { resolveInventorySnapshotEvidence: inventorySnapshotFor } = await import("../src/lib/briefing/snapshot-evidence.ts");
+assert.equal(inventorySnapshotFor(buildQuickBooksBriefing(pnl, balance, "No inventory")), null);
+for (const [prior, current, expected, change, watch] of [
+  ["100", "250", 250, 150, true],
+  ["100", "", null, null, false],
+  ["100", "invalid", null, null, false],
+  ["100", "0", 0, -100, false],
+  ["0", "0", null, null, false],
+  ["0", "250", 250, null, false],
+  ["", "250", 250, null, false],
+]) {
+  const report = structuredClone(balance);
+  report.Rows.Row[0].Rows.Row.push({ type: "Data", ColData: cells("Inventory", current, prior) });
+  const data = JSON.parse(JSON.stringify(buildQuickBooksBriefing(pnl, report, "Inventory fixture")));
+  const snap = inventorySnapshotFor(data);
+  assert.equal(snap?.value ?? null, expected, "QuickBooks inventory: " + current);
+  assert.equal(snap?.change ?? null, change);
+  assert.equal(snap?.watch ?? false, watch);
+  if (snap) assert.equal(snap.period, "Aug 2026");
+}
+const ambiguousInventory = structuredClone(balance);
+ambiguousInventory.Rows.Row[0].Rows.Row.push(
+  { type: "Data", ColData: cells("Inventory", 200, "100") },
+  { type: "Data", ColData: cells("Inventory Asset", 50, "25") },
+);
+assert.equal(inventorySnapshotFor(buildQuickBooksBriefing(pnl, ambiguousInventory, "Ambiguous")), null);
+for (const [prior, current, expected, change, watch] of [
+  [100, 250, 250, 150, true], [100, "", null, null, false],
+  [100, 0, 0, -100, false], [0, 0, null, null, false],
+  [0, 250, 250, null, false], ["", 250, 250, null, false],
+]) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", "Jul 2026", "Aug 2026"], ["Revenue", 100, 150], ["COGS", 30, 50],
+  ]), "P&L");
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ["Account", "Jul 2026", "Aug 2026"], ["Inventory", prior, current],
+  ]), "Balance Sheet");
+  const snap = inventorySnapshotFor(JSON.parse(JSON.stringify(analyzeWorkbook(workbook))));
+  assert.equal(snap?.value ?? null, expected, "Excel inventory: " + current);
+  assert.equal(snap?.change ?? null, change);
+  assert.equal(snap?.watch ?? false, watch);
+}
+console.log("PASS: Inventory headline evidence excludes absent, malformed, ambiguous, and all-zero balances; preserves genuine reported zero and missing comparisons.");
+
+const wrongInventoryCurrency = structuredClone(balance);
+wrongInventoryCurrency.Header.Currency = "CAD";
+wrongInventoryCurrency.Rows.Row[0].Rows.Row.push({ type: "Data", ColData: cells("Inventory", 250, "100") });
+assert.equal(inventorySnapshotFor(buildQuickBooksBriefing(pnl, wrongInventoryCurrency, "Currency mismatch")), null);

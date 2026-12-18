@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { registerHooks } from "node:module";
 import { publicDemoBriefing as data, publicDemoIncomeStatements } from "../src/lib/briefing/public-demo-data.ts";
 
 const previousRevenue = data.revenue / (1 + data.revenueChange / 100);
@@ -144,3 +145,44 @@ assert.match(component, /if \(demoMode && profitAvailable\) \{\s*const series = 
   "Public demo must select the reconciled historical profit series.");
 assert.match(component, /values: profitAvailable \? \[snapshotEvidence\.previousProfit, snapshotEvidence\.netProfit\] : \[\],\s*periods: profitAvailable \? data\.periods\.slice\(-2\) : \[\]/,
   "Customer net profit must keep its source-backed two-period fallback.");
+
+registerHooks({
+  resolve(id, context, next) {
+    try { return next(id, context); }
+    catch (error) {
+      if (error.code !== "ERR_MODULE_NOT_FOUND" || !id.startsWith(".") || id.endsWith(".ts")) throw error;
+      return next(id + ".ts", context);
+    }
+  },
+});
+const { resolveInventorySnapshotEvidence } = await import("../src/lib/briefing/snapshot-evidence.ts");
+const inventoryKpi = resolveInventorySnapshotEvidence(data);
+assert.equal(inventoryKpi.value, 112000);
+assert.equal(inventoryKpi.period, "Sep 2026");
+assert.equal(inventoryKpi.comparison, "Aug 2026");
+assert.equal(inventoryKpi.change, 40);
+assert.equal(inventoryKpi.watch, true);
+assert.deepEqual(inventoryKpi.series, data.trendSeries.find(series => series.name === "Inventory"));
+const simulated = (values, periods = ["Aug 2026", "Sep 2026"], extra = {}) =>
+  resolveInventorySnapshotEvidence({ ...data, inventoryTrendEvidence: { periods, values }, ...extra });
+assert.equal(resolveInventorySnapshotEvidence({ ...data, inventoryTrendEvidence: undefined }), null);
+assert.equal(simulated([0, 0]), null);
+assert.equal(simulated([80000, null]), null);
+assert.equal(simulated([80000, NaN]), null);
+assert.equal(simulated([80000, 112000], ["Sep 2026", "Aug 2026"]), null);
+assert.equal(simulated([80000, 112000], ["Sep 2026", "Sep 2026"]), null);
+assert.equal(simulated([80000, 0]).value, 0);
+assert.equal(simulated([80000, 0]).change, -100);
+assert.equal(simulated([80000, 0]).watch, false);
+assert.equal(simulated([null, 112000]).change, null);
+assert.equal(simulated([0, 112000]).change, null);
+assert.equal(simulated([112000], ["Sep 2026"]).value, 112000);
+assert.equal(simulated([80000, 112000], ["Jul 2026", "Aug 2026"]).watch, false);
+assert.equal(simulated([80000, 112000], ["Aug 2026", "Sep 2026"], { revenueChange: 50 }).watch, false);
+assert.ok(component.includes('inventorySnapshot ? "lg:grid-cols-5" : "lg:grid-cols-4"'));
+assert.match(component, /\.\.\.\(inventorySnapshot \? \[\{ key: "inventory" as const, label: "Inventory"/);
+assert.ok(component.includes('if (activeMetricKey === "inventory" && inventorySnapshot) return inventorySnapshot.series'));
+assert.ok(component.includes('metric.key === "inventory" ? "col-span-2 lg:col-span-1"'));
+console.log("PASS: Inventory headline card is conditional, uses reported periods, and warns only for period-aligned growth above sales.");
+
+assert.ok(component.includes('function openDrilldown(key: "revenue" | "margin" | "profit" | "cash" | "inventory")'));

@@ -1,5 +1,5 @@
 import { comparableFinancialPeriods, financialPeriod } from "./periods";
-import { grossResult, MARGIN_EVIDENCE_VERSION, SNAPSHOT_EVIDENCE_VERSION } from "./snapshot-evidence";
+import { grossResult, MARGIN_EVIDENCE_VERSION, SNAPSHOT_EVIDENCE_VERSION, type InventoryTrendEvidence } from "./snapshot-evidence";
 import { reportedAmount, type CashComparison, type VerifiedCashFlow } from "./cash-evidence";
 import * as XLSX from "xlsx";
 import { operatingLossDriver } from "./evidence-policy";
@@ -29,6 +29,7 @@ export type BriefingData = {
   inventory: number;
   inventoryChange: number;
   inventoryMatchesPnl?: boolean;
+  inventoryTrendEvidence?: InventoryTrendEvidence;
   operatingExpense?: number;
   grossProfit?: number;
   operatingIncome?: number;
@@ -594,6 +595,21 @@ function validatedExcelPeriods(rows: unknown[][], headerIndex: number, labels: s
     labels.every((label, index) => financialPeriod(label)?.start === financialPeriod(rows[headerIndex]?.[index + 1])?.start);
 }
 
+// The headline card needs actual dated cells from a named inventory balance
+// row; SKU detail estimates and the legacy zero fallback are not sufficient.
+function reportedExcelInventoryTrend(rows: unknown[][], pattern: RegExp): InventoryTrendEvidence | undefined {
+  const headerIndex = findPeriodHeaderIndex(rows);
+  if (headerIndex < 0) return undefined;
+  const columns = (rows[headerIndex] ?? []).slice(1).map(normalizeText);
+  while (columns.at(-1) === "") columns.pop();
+  if (/^total$/i.test(columns.at(-1) ?? "")) columns.pop();
+  if (!columns.length || !columns.every(label => Boolean(financialPeriod(label))) ||
+      (columns.length > 1 && !comparableFinancialPeriods(columns))) return undefined;
+  const inventoryRows = rows.filter(row => pattern.test(normalizeText(row[0])));
+  if (inventoryRows.length !== 1) return undefined;
+  return { periods: columns, values: columns.map((_, index) => reportedExcelCell(inventoryRows[0], index + 1)) };
+}
+
 function buildBriefingFromRows(rows: unknown[][], sheetName: string, workbookForSeries: XLSX.WorkBook, cashPoints: NonNullable<ReturnType<typeof excelCashPoints>>): BriefingData {
   const headerIndex = findPeriodHeaderIndex(rows);
   const labels = periodLabels(rows, headerIndex);
@@ -1075,6 +1091,14 @@ export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
       balanceInventory = { inventory: current, previousInventory: previous, inventoryChange: changePercent(current, previous) };
     }
   }
+  const inventorySummaryRows = inventorySheet ? sheetRows(inventorySheet) : null;
+  const summaryInventoryPattern = /^(?:ending inventory|inventory|total inventory)$/i;
+  const balanceInventoryPattern = /^(?:inventory|total inventory|inventory asset|total inventory asset)$/i;
+  const inventoryEvidence = inventorySummaryRows?.some(row => summaryInventoryPattern.test(normalizeText(row[0])))
+    ? reportedExcelInventoryTrend(inventorySummaryRows, summaryInventoryPattern)
+    : balanceRows
+      ? reportedExcelInventoryTrend(balanceRows, balanceInventoryPattern)
+      : reportedExcelInventoryTrend(rows, balanceInventoryPattern);
   const hasBalanceSheet = Boolean(balanceSheet);
   const inventoryDetailSeries = !inventoryOverride && !hasBalanceSheet
     ? inventoryDetailSeriesFromWorkbook(workbook, sheetName)
@@ -1144,6 +1168,7 @@ export function analyzeWorkbook(workbook: XLSX.WorkBook): BriefingData {
     dataAvailability,
     inventory: resolvedInventory.inventory,
     inventoryChange: resolvedInventory.inventoryChange,
+    inventoryTrendEvidence: inventoryEvidence,
     inventoryMatchesPnl: base.snapshotAvailability?.periodComparison === true && inventoryMatchesPnl,
     trendSeries: inventoryDetailFallback && inventoryDetailSeries
       ? [...base.trendSeries, { name: "Inventory", values: inventoryDetailSeries.values, periods: inventoryDetailSeries.periods }]

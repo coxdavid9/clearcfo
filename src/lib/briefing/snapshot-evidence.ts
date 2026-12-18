@@ -1,6 +1,6 @@
 import { formatCashEvidence, type CashComparison } from "./cash-evidence";
 import type { BriefingData } from "./engine";
-import { financialPeriod } from "./periods";
+import { comparableFinancialPeriods, financialPeriod } from "./periods";
 
 export const SNAPSHOT_EVIDENCE_VERSION = 1;
 
@@ -91,4 +91,41 @@ export function cashDeclineQuestion(comparison: CashComparison | null | undefine
   if (!pair?.opening || pair.closing.value >= pair.opening.value) return null;
   const amount = formatCashEvidence(pair.opening.value - pair.closing.value, pair.currency);
   return `Cash fell ${amount} from ${pair.opening.period} to ${pair.closing.period}. What changed in collections, payments, or other cash movements over that period?`;
+}
+
+/** Source-reported inventory balances; missing cells stay null, never zero. */
+export type InventoryTrendEvidence = {
+  periods: string[];
+  values: (number | null)[];
+};
+
+export function resolveInventorySnapshotEvidence(data: BriefingData) {
+  const evidence = data.inventoryTrendEvidence;
+  if (!evidence || !Array.isArray(evidence.periods) || !Array.isArray(evidence.values) ||
+      !evidence.periods.length || evidence.periods.length !== evidence.values.length ||
+      !evidence.periods.every(period => Boolean(financialPeriod(period))) ||
+      (evidence.periods.length > 1 && !comparableFinancialPeriods(evidence.periods)) ||
+      !evidence.values.every(value => value === null || Number.isFinite(value))) return null;
+  const value = evidence.values.at(-1);
+  // A reported zero after a nonzero balance is meaningful. An absent inventory
+  // account or an entirely zero history is not a useful fifth KPI.
+  if (value == null || !Number.isFinite(value) ||
+      !evidence.values.some(amount => amount !== null && amount !== 0)) return null;
+  const period = evidence.periods.at(-1)!;
+  const previous = evidence.values.at(-2);
+  const priorPeriod = evidence.periods.at(-2);
+  const comparison = previous != null && Number.isFinite(previous) ? priorPeriod : undefined;
+  const percent = comparison && previous != null && previous !== 0 ? (value - previous) / Math.abs(previous) * 100 : null;
+  const change = percent !== null && Number.isFinite(percent) ? percent : null;
+  const snapshot = resolveSnapshotEvidence(data);
+  const samePeriod = (a: string | undefined, b: string | undefined) => {
+    const first = financialPeriod(a);
+    const second = financialPeriod(b);
+    return Boolean(first && second && first.start === second.start && first.end === second.end);
+  };
+  const watch = change !== null && previous != null && previous > 0 && value > previous &&
+    snapshot.revenueChange !== null && samePeriod(period, snapshot.reportingPeriod) &&
+    samePeriod(comparison, snapshot.comparisonPeriod) && change > snapshot.revenueChange + 2;
+  return { value, period, comparison, change, watch,
+    series: { name: "Inventory", values: evidence.values, periods: evidence.periods } };
 }
