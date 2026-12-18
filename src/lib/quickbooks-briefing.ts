@@ -1176,7 +1176,38 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     : cashTotal?.values?.some((value) => Number.isFinite(value) && value !== 0)
       ? cashTotal.values.slice(0, balancePeriods.length)
       : null;
-  const inventory = balancePeriods.length ? pickSeries(balanceRows, [/^inventoryasset$/, /^inventory$/], [/^total inventory asset$/, /^total inventory$/, /^inventory asset$/, /^inventory$/], balancePeriods.length) : null;
+  const inventoryRow = balancePeriods.length ? pickSeriesRow(balanceRows, [/^inventoryasset$/, /^inventory$/], [/^total inventory asset$/, /^total inventory$/, /^inventory asset$/, /^inventory$/]) : null;
+  const inventory = inventoryRow?.values.slice(0, balancePeriods.length) ?? null;
+  // Preserve the legacy financial analysis, but require raw reported cells for
+  // the new card so malformed or missing balances cannot become apparent zeros.
+  const matchingInventoryRows = balanceRows.filter(row => row.type === inventoryRow?.type &&
+    (/^(inventoryasset|inventory)$/.test(clean(row.group)) ||
+      /^(total inventory asset|total inventory|inventory asset|inventory)$/.test(clean(row.label))));
+  const reportedInventoryAt = (label: string): number | null => {
+    if (!inventoryRow || inventoryRow.type === "Header" || matchingInventoryRows.length !== 1 ||
+        (Array.isArray(balanceSheet?.Header?.Option) && balanceSheet.Header.Option.some((option: any) =>
+          option?.Name === "NoReportData" && option?.Value === "true")) ||
+        (balanceSheet?.Header?.Currency && reportingCurrency && balanceSheet.Header.Currency !== reportingCurrency)) return null;
+    const columns = balanceSheet?.Columns?.Column;
+    if (!Array.isArray(columns)) return null;
+    const period = financialPeriod(label);
+    const month = monthDates(label);
+    if (!period || !month) return null;
+    const matches = columns.flatMap((column: any, index: number) =>
+      index > 0 && financialPeriod(column?.ColTitle)?.end === period.end ? [index] : []);
+    if (matches.length !== 1) return null;
+    const index = matches[0];
+    const column = columns[index];
+    if (column?.ColType && column.ColType !== "Money") return null;
+    if (column.MetaData != null && (!Array.isArray(column.MetaData) ||
+        (column.MetaData.some((entry: any) => /^(StartDate|EndDate)$/.test(entry?.Name)) &&
+          reportDateColumn(balanceSheet, month.end) !== index))) return null;
+    return reportedAmount(inventoryRow.cells[index - 1]);
+  };
+  const inventoryTrendEvidence = {
+    periods: activePeriods.slice(-12),
+    values: activePeriods.slice(-12).map(reportedInventoryAt),
+  };
   const cashSeries = cash;
 
   // Align balance-sheet values to P&L periods by period LABEL, not position.
@@ -1349,6 +1380,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     liveCashNote,
     inventory: currentInventory,
     inventoryChange,
+    inventoryTrendEvidence,
     grossProfit: currentGross.profit ?? undefined,
     reportedNetIncome: { current: reportedNetAt(current), previous: periodComparison ? reportedNetAt(previous) : null },
     reportingCurrency: typeof currencyCode === "string" ? currencyCode : undefined,

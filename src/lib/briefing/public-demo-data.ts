@@ -21,6 +21,7 @@ const revenueTrend = publicDemoIncomeStatements.map(row => row.revenue);
 const marginTrend = publicDemoIncomeStatements.map(row => 100 * (row.revenue - row.cogs) / row.revenue);
 const profitTrend = publicDemoIncomeStatements.map(row =>
   row.revenue - row.cogs - row.operatingExpense - row.interest);
+const inventoryTrend = [68000, 74000, 77000, 79000, 80000, 112000];
 
 export const publicDemoBriefing: BriefingData = {
   companyName: "Oak Street Supply (fictional)",
@@ -64,6 +65,7 @@ export const publicDemoBriefing: BriefingData = {
   inventory: 112000,
   previousInventory: 80000,
   inventoryChange: 40,
+  inventoryTrendEvidence: { periods: months, values: inventoryTrend },
   attention: 3,
   alerts: [
     "Inventory grew 40.0% while monthly revenue grew 10.0%.",
@@ -118,7 +120,7 @@ export const publicDemoBriefing: BriefingData = {
     { name: "Gross Margin", values: marginTrend, periods: months },
     { name: "Net profit", values: profitTrend, periods: months },
     { name: "Cash Position", values: [66000, 62000, 60000, 59000, 58000, 42000], periods: months },
-    { name: "Inventory", values: [68000, 74000, 77000, 79000, 80000, 112000], periods: months },
+    { name: "Inventory", values: inventoryTrend, periods: months },
   ],
   unknowns: [
     "We do not have inventory aging or item-level sales history.",
