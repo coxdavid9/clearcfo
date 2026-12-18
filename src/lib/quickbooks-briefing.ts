@@ -1187,7 +1187,7 @@ export function buildQuickBooksBriefing(profitAndLoss: any, balanceSheet: any, c
     if (!inventoryRow || inventoryRow.type === "Header" || matchingInventoryRows.length !== 1 ||
         (Array.isArray(balanceSheet?.Header?.Option) && balanceSheet.Header.Option.some((option: any) =>
           option?.Name === "NoReportData" && option?.Value === "true")) ||
-        (balanceSheet?.Header?.Currency && reportingCurrency && balanceSheet.Header.Currency !== reportingCurrency)) return null;
+        ((balanceSheet?.Header?.Currency || reportingCurrency) && balanceSheet?.Header?.Currency !== reportingCurrency)) return null;
     const columns = balanceSheet?.Columns?.Column;
     if (!Array.isArray(columns)) return null;
     const period = financialPeriod(label);

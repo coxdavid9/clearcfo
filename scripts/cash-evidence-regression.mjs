@@ -694,3 +694,8 @@ for (const [prior, current, expected, change, watch] of [
   assert.equal(snap?.watch ?? false, watch);
 }
 console.log("PASS: Inventory headline evidence excludes absent, malformed, ambiguous, and all-zero balances; preserves genuine reported zero and missing comparisons.");
+
+const wrongInventoryCurrency = structuredClone(balance);
+wrongInventoryCurrency.Header.Currency = "CAD";
+wrongInventoryCurrency.Rows.Row[0].Rows.Row.push({ type: "Data", ColData: cells("Inventory", 250, "100") });
+assert.equal(inventorySnapshotFor(buildQuickBooksBriefing(pnl, wrongInventoryCurrency, "Currency mismatch")), null);

@@ -693,7 +693,7 @@ export default function CFOBriefing({ demoMode = false }: { demoMode?: boolean }
       ? `Net profit reached ${money(netProfit)} after ${comparisonPeriod} closed at ${money(previousProfit)}.` : null,
   ];
 
-  function openDrilldown(key: "revenue" | "margin" | "profit" | "cash") {
+  function openDrilldown(key: "revenue" | "margin" | "profit" | "cash" | "inventory") {
     setActiveMetricKey(key);
     if (trendsRef.current) trendsRef.current.open = true;
     requestAnimationFrame(() => {

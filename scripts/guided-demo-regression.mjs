@@ -184,3 +184,5 @@ assert.match(component, /\.\.\.\(inventorySnapshot \? \[\{ key: "inventory" as c
 assert.ok(component.includes('if (activeMetricKey === "inventory" && inventorySnapshot) return inventorySnapshot.series'));
 assert.ok(component.includes('metric.key === "inventory" ? "col-span-2 lg:col-span-1"'));
 console.log("PASS: Inventory headline card is conditional, uses reported periods, and warns only for period-aligned growth above sales.");
+
+assert.ok(component.includes('function openDrilldown(key: "revenue" | "margin" | "profit" | "cash" | "inventory")'));
