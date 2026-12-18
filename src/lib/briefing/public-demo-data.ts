@@ -6,7 +6,21 @@ import type { BriefingData } from "./engine";
  * This fixture powers the REAL CFOBriefing component on the public demo page.
  * The figures below are illustrative, not an AI-generated customer analysis.
  */
-const months = ["Apr 2026", "May 2026", "Jun 2026", "Jul 2026", "Aug 2026", "Sep 2026"];
+// All historical income statements are fictional. Interest is separate from
+// operating expenses; there is no other income, tax or noncash adjustment.
+export const publicDemoIncomeStatements = [
+  { period: "Apr 2026", revenue: 105000, cogs: 67200, operatingExpense: 20500, interest: 600 },
+  { period: "May 2026", revenue: 110000, cogs: 70400, operatingExpense: 21500, interest: 600 },
+  { period: "Jun 2026", revenue: 112000, cogs: 72800, operatingExpense: 22000, interest: 600 },
+  { period: "Jul 2026", revenue: 116000, cogs: 75400, operatingExpense: 22500, interest: 600 },
+  { period: "Aug 2026", revenue: 120000, cogs: 78000, operatingExpense: 23000, interest: 600 },
+  { period: "Sep 2026", revenue: 132000, cogs: 92400, operatingExpense: 25000, interest: 600 },
+];
+const months = publicDemoIncomeStatements.map(row => row.period);
+const revenueTrend = publicDemoIncomeStatements.map(row => row.revenue);
+const marginTrend = publicDemoIncomeStatements.map(row => 100 * (row.revenue - row.cogs) / row.revenue);
+const profitTrend = publicDemoIncomeStatements.map(row =>
+  row.revenue - row.cogs - row.operatingExpense - row.interest);
 
 export const publicDemoBriefing: BriefingData = {
   companyName: "Oak Street Supply (fictional)",
@@ -59,7 +73,7 @@ export const publicDemoBriefing: BriefingData = {
   recommendation: "Review inventory purchasing, receivable collections and the gross-margin drivers before changing operations.",
   impact: 0,
   impactReason: "Financial movements warrant investigation; potential savings cannot be estimated from these totals alone.",
-  trend: [105000, 110000, 112000, 116000, 120000, 132000],
+  trend: revenueTrend,
   periods: months,
   health: "watch",
   confidence: 0.8,
@@ -100,8 +114,9 @@ export const publicDemoBriefing: BriefingData = {
   detailDrivers: [],
   trendInsights: [],
   trendSeries: [
-    { name: "Revenue", values: [105000, 110000, 112000, 116000, 120000, 132000], periods: months },
-    { name: "Gross Margin", values: [36, 36, 35, 35, 35, 30], periods: months },
+    { name: "Revenue", values: revenueTrend, periods: months },
+    { name: "Gross Margin", values: marginTrend, periods: months },
+    { name: "Net profit", values: profitTrend, periods: months },
     { name: "Cash Position", values: [66000, 62000, 60000, 59000, 58000, 42000], periods: months },
     { name: "Inventory", values: [68000, 74000, 77000, 79000, 80000, 112000], periods: months },
   ],
